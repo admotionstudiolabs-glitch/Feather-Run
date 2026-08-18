@@ -23,8 +23,8 @@ export default function ModelLibrary({ hw, selectedId, onSelect, disabled }: Pro
     <section className="panel h-full flex flex-col">
       <div className="panel-head">
         <span className="sec-index">02</span>
-        <h2 className="sec-title">Model Library</h2>
-        <span className="ml-auto chip">GGUF · {MODELS.length} models</span>
+        <h2 className="sec-title">Biblioteca de Modelos</h2>
+        <span className="ml-auto chip">GGUF · {MODELS.length} modelos</span>
       </div>
 
       <div className="p-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 overflow-y-auto">
@@ -52,7 +52,7 @@ export default function ModelLibrary({ hw, selectedId, onSelect, disabled }: Pro
                     {m.name}
                   </div>
                   <div className="font-mono text-[0.62rem] text-faint mt-0.5">
-                    {m.params.toFixed(1)}B params · {m.family}
+                    {m.params.toFixed(1)}B parámetros · {m.family}
                   </div>
                 </div>
                 <span className="chip">{m.tag}</span>
@@ -66,7 +66,7 @@ export default function ModelLibrary({ hw, selectedId, onSelect, disabled }: Pro
                 </span>
                 <span className="flex items-center gap-1.5 font-mono text-[0.64rem] text-dim">
                   <Led tone={pv.fits ? "teal" : "coral"} />
-                  {pv.fits ? `${pv.tps.toFixed(1)} tok/s` : "won't fit"}
+                  {pv.fits ? `${pv.tps.toFixed(1)} tok/s` : "no cabe"}
                 </span>
               </div>
 
@@ -84,7 +84,7 @@ export default function ModelLibrary({ hw, selectedId, onSelect, disabled }: Pro
 
       <div className="px-4 py-2.5 border-t border-line flex items-center gap-2 text-[0.64rem] text-faint">
         <Ic name="zap" size={12} className="text-amber/80" />
-        Cards re-score themselves against the detected machine — sizes assume the recommended quant.
+        Las tarjetas se re-puntúan contra la máquina detectada — los tamaños asumen la cuantización recomendada.
       </div>
     </section>
   );

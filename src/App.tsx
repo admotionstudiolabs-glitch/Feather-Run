@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  LORAS,
   PRESETS,
   SCAN_LINES,
+  applyTaskProfile,
   autoSettings,
   autoTune,
   fmtGB,
@@ -10,8 +12,10 @@ import {
   modelById,
   project,
   saveLS,
+  taskById,
   type Hardware,
   type Settings,
+  type TaskMode,
 } from "./lib/engine";
 import HardwarePanel from "./components/HardwarePanel";
 import ModelLibrary from "./components/ModelLibrary";
@@ -61,8 +65,8 @@ export default function App() {
     loadLog: [],
   });
   const [log, setLog] = useState<LogEntry[]>([
-    { t: now(), msg: "featherrun v0.9.2 — adaptive engine warm, zero network sockets", tone: "ok" },
-    { t: now(), msg: `hardware profile "${hw.name}" active · budget ${fmtGB(hw.ram * 0.8)}`, tone: "info" },
+    { t: now(), msg: "featherrun v0.9.2 — motor adaptativo caliente, cero sockets de red", tone: "ok" },
+    { t: now(), msg: `perfil de hardware «${hw.name}» activo · presupuesto ${fmtGB(hw.ram * 0.8)}`, tone: "info" },
   ]);
   const [sessions, setSessions] = useState<Session[]>(() => loadLSArr<Session>("featherrun.sessions"));
   const [presets, setPresets] = useState<Preset[]>(() => loadLSArr<Preset>("featherrun.presets"));
@@ -100,8 +104,8 @@ export default function App() {
     const next = autoTune(hw, model);
     setConfig((c) => ({ ...c, settings: next }));
     pushLog(
-      `adaptive engine re-tuned for ${hw.name} — ctx ${next.ctx >= 1024 ? `${next.ctx / 1024}k` : next.ctx}, ${next.threads} threads${
-        next.stream > 0 ? `, weight streaming ${next.stream}% (Goldilocks spot)` : ""
+      `motor adaptativo reajustado para ${hw.name} — ctx ${next.ctx >= 1024 ? `${next.ctx / 1024}k` : next.ctx}, ${next.threads} hilos${
+        next.stream > 0 ? `, streaming de pesos ${next.stream}% (punto Ricitos)` : ""
       }`,
       "ok"
     );
@@ -115,14 +119,14 @@ export default function App() {
     const p = PRESETS.find((x) => x.id === id);
     if (!p) return;
     setConfig((c) => ({ ...c, hw: { ...p } }));
-    pushLog(`profile switched → ${p.name}`, "info");
+    pushLog(`perfil cambiado → ${p.name}`, "info");
   };
 
   const rescan = () => {
     if (scanning) return;
     setScanning(true);
     setScanLog([]);
-    pushLog("hardware rescan requested", "info");
+    pushLog("rescaneo de hardware solicitado", "info");
     let i = 0;
     scanRef.current = window.setInterval(() => {
       i += 1;
@@ -134,8 +138,8 @@ export default function App() {
         window.setTimeout(() => {
           setScanning(false);
           setConfig((c) => ({ ...c, hw: { ...pick } }));
-          pushLog(`scan complete → detected ${pick.name} (${pick.threads}T, ${pick.ram} GB RAM${pick.vram ? `, ${pick.vram} GB VRAM` : ", no dGPU"})`, "ok");
-          toast(`Detected: ${pick.name}`);
+          pushLog(`escaneo completo → detectado ${pick.name} (${pick.threads}T, ${pick.ram} GB RAM${pick.vram ? `, ${pick.vram} GB VRAM` : ", sin GPU dedicada"})`, "ok");
+          toast(`Detectado: ${pick.name}`);
         }, 450);
       }
     }, 230);
@@ -147,9 +151,24 @@ export default function App() {
     const next = autoTune(hw, m);
     setConfig((c) => ({ ...c, modelId: id, settings: autoTune(c.hw, m) }));
     pushLog(
-      `model selected → ${m.name} (${m.params.toFixed(1)}B)${next.stream > 0 ? ` · streaming ${next.stream}% to fit` : ""}`,
+      `modelo seleccionado → ${m.name} (${m.params.toFixed(1)}B)${next.stream > 0 ? ` · streaming ${next.stream}% para caber` : ""}`,
       "info"
     );
+  };
+
+  const changeTask = (task: TaskMode) => {
+    const m = modelById(modelId);
+    const next = applyTaskProfile(settings, hw, m, task, quant);
+    setConfig((c) => ({ ...c, settings: next }));
+    const t = taskById(task);
+    const adapter = LORAS.find((l) => l.id === next.lora);
+    pushLog(
+      `modo «${t.label}» activo — ctx ${next.ctx >= 1024 ? `${next.ctx / 1024}k` : next.ctx}, ${t.hotLabel} en RAM${
+        adapter ? `, ${adapter.label} inyectado en caliente` : ""
+      }`,
+      "ok"
+    );
+    toast(`Modo ${t.label} — adaptador intercambiado sin reiniciar`);
   };
 
   const launch = () => {
@@ -158,18 +177,29 @@ export default function App() {
     const phases = [
       {
         at: 6,
-        phase: "Mapping weights…",
+        phase: "Mapeando pesos…",
         line:
           proj.streamedGB > 0.01
-            ? `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.residentGB)} resident, ${fmtGB(proj.streamedGB)} demand-paged from disk`
-            : `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.modelGB)} sparse-mapped`,
+            ? `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.residentGB)} residentes, ${fmtGB(proj.streamedGB)} paginados bajo demanda`
+            : `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.modelGB)} mapeado disperso`,
       },
-      { at: 30, phase: "Dequantizing blocks…", line: `${q} block kernels warmed on ${settings.threads} threads` },
-      { at: 58, phase: "Allocating KV cache…", line: `${settings.ctx} ctx → ${fmtGB(proj.kvGB)}${settings.kvQuant ? " (Q8_0 KV)" : ""}` },
-      { at: 82, phase: "Warming samplers…", line: proj.offloadedGB > 0.01 ? `${fmtGB(proj.offloadedGB)} of layers transferred to ${hw.gpuName}` : "CPU-only path confirmed, mmap streaming armed" },
+      { at: 30, phase: "Descuantizando bloques…", line: `kernels de bloques ${q} calentados en ${settings.threads} hilos` },
+      ...(proj.loraGB > 0.001 && settings.lora !== "none"
+        ? [
+            {
+              at: 44,
+              phase: "Inyectando adaptador…",
+              line: `${LORAS.find((l) => l.id === settings.lora)?.label} fusionado en caliente → +${
+                LORAS.find((l) => l.id === settings.lora)?.boost
+              } pts, ${fmtGB(proj.loraGB)} residentes`,
+            },
+          ]
+        : []),
+      { at: 58, phase: "Asignando caché KV…", line: `${settings.ctx} ctx → ${fmtGB(proj.kvGB)}${settings.kvQuant ? " (KV Q8_0)" : ""}` },
+      { at: 82, phase: "Calentando samplers…", line: proj.offloadedGB > 0.01 ? `${fmtGB(proj.offloadedGB)} de capas transferidas a ${hw.gpuName}` : "ruta solo-CPU confirmada, streaming mmap armado" },
     ];
-    setRuntime({ status: "loading", progress: 0, phase: "Contacting runtime…", loadLog: [] });
-    pushLog(`ignite ${model.name} @ ${q} — budget ${fmtGB(proj.ramUsed)}/${fmtGB(proj.budget)}`, "info");
+    setRuntime({ status: "loading", progress: 0, phase: "Contactando con el runtime…", loadLog: [] });
+    pushLog(`encendiendo ${model.name} @ ${q} — uso ${fmtGB(proj.ramUsed)}/${fmtGB(proj.budget)}`, "info");
     let p = 0;
     launchRef.current = window.setInterval(() => {
       p = Math.min(100, p + 3.2 + Math.random() * 3.4);
@@ -184,12 +214,12 @@ export default function App() {
         window.clearInterval(launchRef.current);
         window.setTimeout(() => {
           setRuntime({ status: "running", progress: 100, phase: "resident", loadLog: [] });
-          pushLog(`${model.name} resident · projected ${proj.tps.toFixed(1)} tok/s · first token ~${proj.ttft} ms`, "ok");
+          pushLog(`${model.name} residente · proyectado ${proj.tps.toFixed(1)} tok/s · primer token ~${proj.ttft} ms`, "ok");
           setSessions((s) => [
             ...s.slice(-19),
             { id: `${Date.now()}`, ts: Date.now(), model: model.name, quant: q, tps: proj.tps, ramGB: proj.ramUsed, kind: "launch" },
           ]);
-          toast(`${model.name} is live — ${proj.tps.toFixed(1)} tok/s projected`);
+          toast(`${model.name} está vivo — ${proj.tps.toFixed(1)} tok/s proyectados`);
         }, 350);
       }
     }, 95);
@@ -199,7 +229,7 @@ export default function App() {
     if (runtime.status === "stopped") return;
     window.clearInterval(launchRef.current);
     setRuntime({ status: "stopped", progress: 0, phase: "", loadLog: [] });
-    pushLog(`${model.name} unloaded — memory returned to the OS`, "warn");
+    pushLog(`${model.name} descargado — memoria devuelta al SO`, "warn");
   };
 
   const benchmarkDone = (tps: number) => {
@@ -207,8 +237,8 @@ export default function App() {
       ...s.slice(-19),
       { id: `${Date.now()}`, ts: Date.now(), model: model.name, quant: proj.activeQuant.label, tps, ramGB: proj.ramUsed, kind: "bench" },
     ]);
-    pushLog(`quick bench finished → measured ${tps.toFixed(1)} tok/s`, "ok");
-    toast(`Benchmark: ${tps.toFixed(1)} tok/s measured`);
+    pushLog(`bench rápido terminado → medidos ${tps.toFixed(1)} tok/s`, "ok");
+    toast(`Benchmark: ${tps.toFixed(1)} tok/s medidos`);
   };
 
   /* ---------------- presets ---------------- */
@@ -217,8 +247,8 @@ export default function App() {
       ...p.slice(-7),
       { id: `${Date.now()}`, name, modelId, quant, settings: { ...settings } },
     ]);
-    toast(`Preset "${name}" saved`);
-    pushLog(`tuning preset saved → ${name}`, "info");
+    toast(`Ajuste «${name}» guardado`);
+    pushLog(`ajuste guardado → ${name}`, "info");
   };
 
   const applyPreset = (p: Preset) => {
@@ -229,20 +259,20 @@ export default function App() {
       quant: p.quant,
       settings: { ...autoSettings(c.hw, m), ...p.settings },
     }));
-    toast(`Preset "${p.name}" applied — ${m.name}`);
-    pushLog(`preset loaded → ${p.name}`, "info");
+    toast(`Ajuste «${p.name}» aplicado — ${m.name}`);
+    pushLog(`ajuste cargado → ${p.name}`, "info");
   };
 
   const deletePreset = (id: string) => {
     setPresets((p) => p.filter((x) => x.id !== id));
-    toast("Preset deleted", "warn");
+    toast("Ajuste borrado", "warn");
   };
 
   const shrink = () => {
     if (!proj.recommended) return;
     setConfig((c) => ({ ...c, quant: "auto" }));
-    toast("Shrunk to fit — engine chose the fattest quant inside budget");
-    pushLog("auto-shrink engaged → quantization returned to AUTO", "warn");
+    toast("Encogido para caber — el motor eligió la cuantización más gorda dentro del presupuesto");
+    pushLog("auto-encogido activado → cuantización devuelta a AUTO", "warn");
   };
 
   /* ---------------- session strip ---------------- */
@@ -273,9 +303,9 @@ export default function App() {
           <div className="ml-auto flex items-center gap-2.5">
             <span className="chip hidden sm:flex items-center gap-1.5">
               <Led tone={runtime.status === "running" ? "teal" : runtime.status === "loading" ? "amber" : "dim"} pulse={runtime.status !== "stopped"} />
-              {runtime.status === "running" ? "engine resident" : runtime.status === "loading" ? "loading" : "engine idle"}
+              {runtime.status === "running" ? "motor residente" : runtime.status === "loading" ? "cargando" : "motor en reposo"}
             </span>
-            <span className="chip hidden md:block text-teal border-teal/35">100% local · 0 bytes leave</span>
+            <span className="chip hidden md:block text-teal border-teal/35">100% local · 0 bytes salen</span>
             <span className="chip hidden lg:block">v0.9.2 · GGUF</span>
           </div>
         </div>
@@ -287,18 +317,20 @@ export default function App() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="font-display font-bold text-[1.65rem] md:text-[2.1rem] leading-tight">
-                Serious models. <span className="text-amber">Modest metal.</span>
+                Modelos serios. <span className="text-amber">Metal modesto.</span>
               </h1>
               <p className="text-[0.82rem] text-dim max-w-[640px] leading-relaxed mt-1.5">
-                FeatherRun fingerprints your machine, then bends the model to it — fattest quant that fits,
-                KV cache on a diet, threads pinned to real cores, and a Goldilocks dial that streams just
-                the weights each token needs. More optimized means slower — the trick is finding the spot.
+                FeatherRun toma la huella de tu máquina y doblega el modelo a ella — la cuantización más
+                gorda que cabe, la caché KV a dieta, los hilos anclados a núcleos reales, modos de tarea que
+                deciden qué capas viven en RAM, adaptadores LoRA de intercambio en caliente y un dial
+                Ricitos que streamea solo los pesos que cada token necesita. Más optimizado es más lento —
+                el truco está en encontrar el punto.
               </p>
             </div>
             <div className="flex gap-2">
-              <StatPill label="budget" value={fmtGB(hw.ram * 0.8)} tone="amber" />
-              <StatPill label="projected" value={`${proj.tps.toFixed(1)} t/s`} tone="teal" />
-              <StatPill label="quality" value={`${proj.quality.toFixed(1)}%`} tone="sky" />
+              <StatPill label="presupuesto" value={fmtGB(hw.ram * 0.8)} tone="amber" />
+              <StatPill label="proyectado" value={`${proj.tps.toFixed(1)} t/s`} tone="teal" />
+              <StatPill label="calidad" value={`${proj.quality.toFixed(1)}%`} tone="sky" />
             </div>
           </div>
         </Reveal>
@@ -344,6 +376,7 @@ export default function App() {
               onApplyPreset={applyPreset}
               onDeletePreset={deletePreset}
               onShrink={shrink}
+              onTask={changeTask}
             />
           </Reveal>
           <Reveal className="xl:col-span-5" delay={120}>
@@ -358,6 +391,7 @@ export default function App() {
                 hw={hw}
                 log={log}
                 onBenchmark={benchmarkDone}
+                task={settings.task ?? "chat"}
               />
             </div>
           </Reveal>
@@ -367,11 +401,11 @@ export default function App() {
 
         <footer className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-3 border-t border-line/60">
           <p className="font-mono text-[0.62rem] text-faint">
-            weights never leave your disk · no accounts, no telemetry, no cloud fallback
+            los pesos nunca salen de tu disco · sin cuentas, sin telemetría, sin nube de respaldo
           </p>
           <p className="font-mono text-[0.62rem] text-faint flex items-center gap-1.5">
             <Ic name="feather" size={11} className="text-amber/70" />
-            featherrun — built for the least powerful computer in the room
+            featherrun — hecho para el ordenador menos potente de la sala
           </p>
         </footer>
       </main>
@@ -401,13 +435,13 @@ function SessionStrip({ sessions }: { sessions: Session[] }) {
     <div ref={ref} className="reveal panel">
       <div className="panel-head">
         <span className="sec-index">05</span>
-        <h2 className="sec-title">Session Log</h2>
-        <span className="ml-auto chip">{sessions.length} runs · best {best ? best.toFixed(1) : "—"} t/s</span>
+        <h2 className="sec-title">Registro de sesiones</h2>
+        <span className="ml-auto chip">{sessions.length} ejecuciones · mejor {best ? best.toFixed(1) : "—"} t/s</span>
       </div>
       <div className="p-4">
         {sessions.length === 0 ? (
           <p className="text-[0.72rem] text-faint text-center py-4">
-            No sessions yet. Ignite a model or run a bench — every run is logged here and survives reloads.
+            Aún no hay sesiones. Enciende un modelo o lanza un bench — cada ejecución queda registrada aquí y sobrevive recargas.
           </p>
         ) : (
           <div className="flex items-end gap-1.5 h-24 overflow-x-auto pb-1">
@@ -434,8 +468,8 @@ function SessionStrip({ sessions }: { sessions: Session[] }) {
         )}
         {sessions.length > 0 && (
           <div className="flex gap-4 mt-2 text-[0.6rem] font-mono text-faint">
-            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> launch</span>
-            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-teal inline-block" /> benchmark</span>
+            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> arranque</span>
+            <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-teal inline-block" /> bench</span>
           </div>
         )}
       </div>

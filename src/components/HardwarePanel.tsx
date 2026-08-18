@@ -60,15 +60,15 @@ export default function HardwarePanel({
     <section className="panel">
       <div className="panel-head">
         <span className="sec-index">01</span>
-        <h2 className="sec-title">Machine</h2>
+        <h2 className="sec-title">La Máquina</h2>
         <span className="ml-auto flex items-center gap-2">
           {scanning ? (
             <span className="flex items-center gap-1.5 text-[0.66rem] font-mono text-amber">
-              <Led tone="amber" pulse /> probing…
+              <Led tone="amber" pulse /> sondeando…
             </span>
           ) : (
             <button className="btn btn-ghost py-1 px-2.5 text-[0.66rem]" onClick={onRescan}>
-              <Ic name="refresh" size={12} /> Rescan
+              <Ic name="refresh" size={12} /> Reescanear
             </button>
           )}
         </span>
@@ -79,7 +79,7 @@ export default function HardwarePanel({
         <div>
           <div className="flex items-baseline justify-between mb-1.5">
             <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-dim">
-              Profile
+              Perfil
             </span>
             <span className="font-mono text-[0.66rem] text-faint">{hw.name}</span>
           </div>
@@ -89,12 +89,12 @@ export default function HardwarePanel({
             disabled={scanning}
             onChange={(e) => onPreset(e.target.value)}
           >
-            <option value="netbook">Netbook · 4 threads / 6 GB</option>
-            <option value="office">Office laptop · 8 threads / 16 GB</option>
-            <option value="creator">Creator mini-PC · 16 threads / 32 GB</option>
-            <option value="gaming">Gaming rig · RTX 3060 12 GB</option>
+            <option value="netbook">Netbook · 4 hilos / 6 GB</option>
+            <option value="office">Portátil de oficina · 8 hilos / 16 GB</option>
+            <option value="creator">Mini-PC creator · 16 hilos / 32 GB</option>
+            <option value="gaming">PC gamer · RTX 3060 12 GB</option>
             <option value="workstation">Workstation · RTX 4080 16 GB</option>
-            {hw.id === "custom" && <option value="custom">Custom profile</option>}
+            {hw.id === "custom" && <option value="custom">Perfil personalizado</option>}
           </select>
         </div>
 
@@ -120,9 +120,9 @@ export default function HardwarePanel({
           />
           <SpecRow
             icon="ram"
-            label="Memory"
+            label="Memoria"
             value={`${hw.ram} GB`}
-            sub={hw.memClass === "ddr5" ? "DDR5 dual-channel" : hw.memClass === "dual" ? "DDR4 dual-channel" : "DDR4 single-channel"}
+            sub={hw.memClass === "ddr5" ? "DDR5 doble canal" : hw.memClass === "dual" ? "DDR4 doble canal" : "DDR4 canal único"}
           />
           <SpecRow
             icon="gpu"
@@ -132,16 +132,16 @@ export default function HardwarePanel({
           />
           <SpecRow
             icon="disk"
-            label="Storage"
+            label="Almacenamiento"
             value={hw.storage.toUpperCase()}
             sub={
               hw.storage === "nvme"
-                ? "NVMe · weights stream fast"
+                ? "NVMe · los pesos streamean rápido"
                 : hw.storage === "ssd"
-                  ? "SATA SSD · plenty"
+                  ? "SATA SSD · de sobra"
                   : hw.storage === "emmc"
-                    ? "eMMC · mmap strongly advised"
-                    : "HDD · cold loads will hurt"
+                    ? "eMMC · mmap muy aconsejado"
+                    : "HDD · las cargas en frío dolerán"
             }
           />
         </div>
@@ -149,24 +149,24 @@ export default function HardwarePanel({
         {/* fine-tune */}
         <div className={`space-y-3 rounded-[10px] border border-line bg-deep/40 p-3 transition-opacity duration-300 ${scanning ? "opacity-30 pointer-events-none" : ""}`}>
           <div className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint">
-            Fine-tune silicon
+            Ajustar el silicio
           </div>
           <SliderRow
-            label="Threads"
+            label="Hilos"
             display={`${hw.threads}`}
             value={hw.threads}
             min={2}
             max={32}
-            onChange={(v) => onField({ threads: v, id: "custom", name: "Custom profile" })}
+            onChange={(v) => onField({ threads: v, id: "custom", name: "Perfil personalizado" })}
           />
           <SliderRow
-            label="Boost clock"
+            label="Reloj turbo"
             display={`${hw.ghz.toFixed(1)} GHz`}
             value={hw.ghz}
             min={1}
             max={6}
             step={0.1}
-            onChange={(v) => onField({ ghz: Math.round(v * 10) / 10, id: "custom", name: "Custom profile" })}
+            onChange={(v) => onField({ ghz: Math.round(v * 10) / 10, id: "custom", name: "Perfil personalizado" })}
           />
           <div className="grid grid-cols-3 gap-2">
             <div>
@@ -174,7 +174,7 @@ export default function HardwarePanel({
               <select
                 className="sel w-full"
                 value={hw.ram}
-                onChange={(e) => onField({ ram: Number(e.target.value), id: "custom", name: "Custom profile" })}
+                onChange={(e) => onField({ ram: Number(e.target.value), id: "custom", name: "Perfil personalizado" })}
               >
                 {[4, 6, 8, 12, 16, 24, 32, 48, 64].map((r) => (
                   <option key={r} value={r}>{r} GB</option>
@@ -186,20 +186,19 @@ export default function HardwarePanel({
               <select
                 className="sel w-full"
                 value={hw.vram}
-                onChange={(e) => onField({ vram: Number(e.target.value), id: "custom", name: "Custom profile" })}
+                onChange={(e) => onField({ vram: Number(e.target.value), id: "custom", name: "Perfil personalizado" })}
               >
-                {[0, 4, 6, 8, 12, 16, 24].map((r) => (
-                  <option key={r} value={r}>{r === 0 ? "none" : `${r} GB`}</option>
-                ))}
-              </select>
+                  {[0, 4, 6, 8, 12, 16, 24].map((r) => (
+                    <option key={r} value={r}>{r === 0 ? "ninguna" : `${r} GB`}</option>
+                  ))}              </select>
             </div>
             <div>
-              <div className="font-display text-[0.62rem] font-semibold tracking-wider uppercase text-dim mb-1">Disk</div>
+              <div className="font-display text-[0.62rem] font-semibold tracking-wider uppercase text-dim mb-1">Disco</div>
               <select
                 className="sel w-full"
                 value={hw.storage}
                 onChange={(e) =>
-                  onField({ storage: e.target.value as Hardware["storage"], id: "custom", name: "Custom profile" })
+                  onField({ storage: e.target.value as Hardware["storage"], id: "custom", name: "Perfil personalizado" })
                 }
               >
                 <option value="emmc">eMMC</option>
@@ -215,7 +214,7 @@ export default function HardwarePanel({
         <div className="rounded-[10px] border border-line bg-raise/50 p-3">
           <div className="flex items-baseline justify-between mb-1.5">
             <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint">
-              Engine RAM budget
+              Presupuesto de RAM del motor
             </span>
             <span className={`font-mono text-[0.7rem] ${fits ? "text-teal" : "text-coral"}`}>
               {fmtGB(ramUsed)} / {fmtGB(budget)}
@@ -228,11 +227,11 @@ export default function HardwarePanel({
             marker={budget / hw.ram}
           />
           <p className="text-[0.62rem] text-faint mt-1.5 leading-snug">
-            80% of RAM is reserved for the model. The notch marks the budget line — stay left of it.
+            El 80% de la RAM queda reservada para el modelo. El notch marca la línea de presupuesto — no la cruces.
           </p>
           {streamedGB > 0.01 && (
             <p className="text-[0.62rem] text-amber2/90 mt-1 font-mono fadeup">
-              + {fmtGB(streamedGB)} paged from disk on demand — never resident
+              + {fmtGB(streamedGB)} paginados del disco bajo demanda — nunca residentes
             </p>
           )}
         </div>

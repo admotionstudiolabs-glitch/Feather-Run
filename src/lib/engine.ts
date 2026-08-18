@@ -48,10 +48,37 @@ export interface Settings {
   affinity: boolean;
   prefetch: boolean; // sequential read-ahead bursts instead of random 4K thrash
   hotset: boolean; // learn frequent layers, pin them resident after first pass
+  task: TaskMode; // current workload profile
+  lora: string; // adapter id or "none"
 }
 
 export type Zone = "fit" | "sweet" | "coast" | "crawl" | "over";
 export type Wear = "none" | "light" | "moderate" | "heavy";
+
+/* Task profiles: which layers deserve to live in RAM for each kind of work.
+   Attention-heavy tasks keep early attention layers hot and let late
+   "general knowledge" layers stream from disk — the model barely consults them. */
+export type TaskMode = "chat" | "coding" | "writing" | "math";
+export interface TaskProfile {
+  id: TaskMode;
+  label: string;
+  icon: string;
+  hot: "auto" | "attention" | "middle" | "balanced";
+  hotLabel: string;
+  ctxHint: number;
+  streamPenalty: number; // quality cost of streamed layers under this profile
+  qualityBonus: number;
+  desc: string;
+}
+
+export interface LoraAdapter {
+  id: string;
+  label: string;
+  task: TaskMode;
+  sizeMB: number;
+  boost: number; // quality points
+  desc: string;
+}
 
 export interface Projection {
   activeQuant: Quant;
@@ -63,6 +90,7 @@ export interface Projection {
   zone: Zone;
   kvGB: number;
   overheadGB: number;
+  loraGB: number;
   offloadedGB: number;
   ramUsed: number;
   budget: number;
@@ -94,6 +122,64 @@ export const QUANTS: Quant[] = [
   { id: "q8", label: "Q8_0", bpp: 1.07, quality: 99.6 },
 ];
 
+export const TASKS: TaskProfile[] = [
+  {
+    id: "chat",
+    label: "Chat",
+    icon: "chat",
+    hot: "auto",
+    hotLabel: "capas frecuentes (auto)",
+    ctxHint: 2048,
+    streamPenalty: 1,
+    qualityBonus: 0,
+    desc: "Respuesta rápida y contexto corto — velocidad pura.",
+  },
+  {
+    id: "coding",
+    label: "Coding",
+    icon: "code",
+    hot: "attention",
+    hotLabel: "atención temprana + MLP medio",
+    ctxHint: 8192,
+    streamPenalty: 0.4,
+    qualityBonus: 0.5,
+    desc: "Contexto amplio; la sintaxis vive en RAM, la cultura general espera en disco.",
+  },
+  {
+    id: "writing",
+    label: "Escritura",
+    icon: "pen",
+    hot: "middle",
+    hotLabel: "capas medias de estilo",
+    ctxHint: 4096,
+    streamPenalty: 0.8,
+    qualityBonus: 0.4,
+    desc: "Estilo y coherencia residentes; contexto medio para prosa larga.",
+  },
+  {
+    id: "math",
+    label: "Matemáticas",
+    icon: "sigma",
+    hot: "balanced",
+    hotLabel: "perfil balanceado",
+    ctxHint: 2048,
+    streamPenalty: 0.9,
+    qualityBonus: 0,
+    desc: "Razonamiento paso a paso — prioriza cómputo sobre contexto.",
+  },
+];
+
+export const LORAS: LoraAdapter[] = [
+  { id: "coding", label: "LoRA Coding", task: "coding", sizeMB: 148, boost: 2.2, desc: "sintaxis y estructura lógica" },
+  { id: "writing", label: "LoRA Escritura", task: "writing", sizeMB: 176, boost: 1.8, desc: "prosa, tono y creatividad" },
+  { id: "math", label: "LoRA Matemáticas", task: "math", sizeMB: 132, boost: 2.6, desc: "cálculo y deducción formal" },
+  { id: "chat", label: "LoRA Chat", task: "chat", sizeMB: 96, boost: 1.2, desc: "conversación general" },
+];
+
+export function taskById(id: TaskMode): TaskProfile {
+  return TASKS.find((t) => t.id === id) ?? TASKS[0];
+}
+
 export const MODELS: ModelSpec[] = [
   {
     id: "qwen05",
@@ -101,9 +187,9 @@ export const MODELS: ModelSpec[] = [
     family: "Qwen",
     params: 0.5,
     kvMBper1k: 24,
-    tag: "featherweight",
+    tag: "peso pluma",
     resilience: 0.6,
-    desc: "Runs on a potato. Surprisingly chatty for 300 MB.",
+    desc: "Corre en una patata. Sorprendentemente conversador para sus 300 MB.",
   },
   {
     id: "tinyllama",
@@ -111,9 +197,9 @@ export const MODELS: ModelSpec[] = [
     family: "Llama",
     params: 1.1,
     kvMBper1k: 45,
-    tag: "chat starter",
+    tag: "chat inicial",
     resilience: 0.2,
-    desc: "The classic first local model. Light and forgiving.",
+    desc: "El clásico primer modelo local. Ligero y agradecido.",
   },
   {
     id: "llama1b",
@@ -123,7 +209,7 @@ export const MODELS: ModelSpec[] = [
     kvMBper1k: 66,
     tag: "chat",
     resilience: 1.2,
-    desc: "Meta's smallest official model — sharp for its size.",
+    desc: "El modelo oficial más pequeño de Meta — afilado para su tamaño.",
   },
   {
     id: "gemma2b",
@@ -133,7 +219,7 @@ export const MODELS: ModelSpec[] = [
     kvMBper1k: 106,
     tag: "instruct",
     resilience: 0.8,
-    desc: "Google's compact instruction-tuner with strong safety rails.",
+    desc: "El instruction-tuner compacto de Google con buenas barandillas de seguridad.",
   },
   {
     id: "qwen3b",
@@ -141,9 +227,9 @@ export const MODELS: ModelSpec[] = [
     family: "Qwen",
     params: 3.1,
     kvMBper1k: 100,
-    tag: "all-rounder",
+    tag: "todoterreno",
     resilience: 1.0,
-    desc: "Punchy generalist; multilingual and good at code.",
+    desc: "Generalista con pegada; multilingüe y bueno en código.",
   },
   {
     id: "llama3b",
@@ -153,7 +239,7 @@ export const MODELS: ModelSpec[] = [
     kvMBper1k: 115,
     tag: "chat",
     resilience: 1.4,
-    desc: "Sweet spot of quality vs. footprint for 16 GB machines.",
+    desc: "El punto dulce entre calidad y huella para máquinas de 16 GB.",
   },
   {
     id: "phi35",
@@ -161,9 +247,9 @@ export const MODELS: ModelSpec[] = [
     family: "Phi",
     params: 3.8,
     kvMBper1k: 128,
-    tag: "reasoning",
+    tag: "razonamiento",
     resilience: 1.2,
-    desc: "Microsoft's textbook-trained reasoner. Thinks above its weight.",
+    desc: "El razonador entrenado con libros de texto de Microsoft. Piensa por encima de su peso.",
   },
   {
     id: "mistral7b",
@@ -173,7 +259,7 @@ export const MODELS: ModelSpec[] = [
     kvMBper1k: 131,
     tag: "general",
     resilience: 0.6,
-    desc: "The workhorse. Needs real RAM — or a GPU to lean on.",
+    desc: "El caballo de batalla. Necesita RAM de verdad — o una GPU donde apoyarse.",
   },
   {
     id: "llama8b",
@@ -181,16 +267,16 @@ export const MODELS: ModelSpec[] = [
     family: "Llama",
     params: 8.0,
     kvMBper1k: 131,
-    tag: "flagship",
+    tag: "buque insignia",
     resilience: 1.0,
-    desc: "Biggest model worth attempting on consumer hardware.",
+    desc: "El modelo más grande que vale la pena intentar en hardware de consumo.",
   },
 ];
 
 export const PRESETS: Hardware[] = [
   {
     id: "netbook",
-    name: "Netbook class",
+    name: "Clase netbook",
     cpuName: "Celeron N5105",
     gpuName: "UHD Graphics (shared)",
     threads: 4,
@@ -202,7 +288,7 @@ export const PRESETS: Hardware[] = [
   },
   {
     id: "office",
-    name: "Office laptop",
+    name: "Portátil de oficina",
     cpuName: "Core i5-8250U",
     gpuName: "UHD 620 (shared)",
     threads: 8,
@@ -214,7 +300,7 @@ export const PRESETS: Hardware[] = [
   },
   {
     id: "creator",
-    name: "Creator mini-PC",
+    name: "Mini-PC creator",
     cpuName: "Ryzen 7 5800H",
     gpuName: "Vega 8 (shared)",
     threads: 16,
@@ -226,7 +312,7 @@ export const PRESETS: Hardware[] = [
   },
   {
     id: "gaming",
-    name: "Gaming rig",
+    name: "PC gamer",
     cpuName: "Ryzen 7 7800X3D",
     gpuName: "RTX 3060",
     threads: 16,
@@ -251,14 +337,14 @@ export const PRESETS: Hardware[] = [
 ];
 
 export const SCAN_LINES = [
-  "probing CPUID … x86_64, AVX2 ✓, F16C ✓",
-  "counting logical threads …",
-  "reading SMBIOS memory table …",
-  "checking VRAM aperture …",
-  "measuring memory bandwidth (triad) …",
-  "testing storage queue depth …",
-  "estimating sustained FLOPs …",
-  "hardware fingerprint complete",
+  "sondeando CPUID … x86_64, AVX2 ✓, F16C ✓",
+  "contando hilos lógicos …",
+  "leyendo tabla de memoria SMBIOS …",
+  "comprobando apertura de VRAM …",
+  "midiendo ancho de banda de memoria (triad) …",
+  "probando profundidad de cola del almacenamiento …",
+  "estimando FLOPs sostenidos …",
+  "huella de hardware completa",
 ];
 
 /* ------------------------------------------------------------------ */
@@ -314,7 +400,32 @@ export function autoSettings(hw: Hardware, model: ModelSpec): Settings {
     affinity: hw.threads >= 8,
     prefetch: true, // sequential bursts — friendlier to NAND than 4K thrash
     hotset: false, // switched on by autoTune when streaming engages
+    task: "chat",
+    lora: "none",
   };
+}
+
+/* Task switch: retune context/spec, hot-swap the matching LoRA, and if the new
+   context blows the budget, slide the streaming dial to the Goldilocks spot. */
+export function applyTaskProfile(
+  s: Settings,
+  hw: Hardware,
+  model: ModelSpec,
+  task: TaskMode,
+  quantSel: string
+): Settings {
+  const t = taskById(task);
+  const next: Settings = {
+    ...s,
+    task,
+    lora: task, // hot-swap to the matching expert adapter
+    hotset: true, // predictive paging only works if hot layers get pinned
+    ctx: clamp(t.ctxHint, 512, hw.ram <= 8 ? 4096 : 16384),
+    spec: (task === "chat" || task === "writing") && model.params <= 4 && hw.threads >= 4,
+  };
+  const p = project(hw, model, quantSel, next);
+  if (!p.fits && p.sweet !== null) next.stream = p.sweet;
+  return next;
 }
 
 export function recommendQuant(hw: Hardware, model: ModelSpec, ctx: number): string | null {
@@ -341,6 +452,10 @@ export function project(
   const activeQuant =
     quantSel === "auto" ? quantById(recommended ?? "q2") : quantById(quantSel);
 
+  const t = taskById(s.task ?? "chat");
+  const lora = s.lora && s.lora !== "none" ? LORAS.find((l) => l.id === s.lora) ?? null : null;
+  const loraGB = lora ? lora.sizeMB / 1024 : 0;
+
   const modelGB = model.params * activeQuant.bpp;
   const kvGB =
     (model.kvMBper1k * (s.ctx / 1024) * (s.kvQuant ? 0.5 : 1) * (s.prune ? 0.75 : 1)) / 1024;
@@ -362,11 +477,11 @@ export function project(
     streamFrac === 0 ? ramModelFull : Math.max(hotSliceGB, ramModelFull * (1 - streamFrac));
   const streamedGB = streamFrac === 0 ? 0 : ramModelFull - residentGB;
 
-  const ramUsed = residentGB + kvGB + overheadGB;
+  const ramUsed = residentGB + kvGB + overheadGB + loraGB;
   const fits = ramUsed <= budget;
 
   // smallest stream % that fits the budget — the Goldilocks spot
-  const headroom = budget - kvGB - overheadGB;
+  const headroom = budget - kvGB - overheadGB - loraGB;
   const sweet: number | null =
     ramModelFull <= headroom
       ? 0
@@ -386,7 +501,10 @@ export function project(
   const pageCacheGB = hw.ram * 0.18 * (s.hotset ? 1.3 : 1);
   const cacheMiss =
     streamFrac === 0 ? 0 : clamp(1 - pageCacheGB / Math.max(streamedGB, 0.01), 0.06, 1);
-  const perTokReadGB = streamedGB * cacheMiss * (s.hotset ? 0.55 : 1); // bytes re-read per token
+  // a hot profile aligned with the task pins exactly the layers this workload consults
+  const alignedHot = t.hot !== "auto";
+  const hotFactor = s.hotset ? (alignedHot ? 0.42 : 0.55) : 1;
+  const perTokReadGB = streamedGB * cacheMiss * hotFactor; // bytes re-read per token
   const waFactor = s.prefetch ? 1 : 1.55; // random 4K thrash vs sequential read-ahead
   const diskTps =
     streamedGB > 0.01 ? disk.seq / waFactor / Math.max(perTokReadGB, 1e-4) : Infinity;
@@ -444,22 +562,25 @@ export function project(
   else wear = "heavy";
   const wearNote =
     wear === "none"
-      ? "Streaming is off — the NAND is idle."
+      ? "El streaming está apagado — la NAND descansa."
       : wear === "light"
-        ? "Warm page cache absorbs re-reads; NAND writes stay near zero."
+        ? "La caché de páginas absorbe las re-lecturas; las escrituras NAND rozan el cero."
         : wear === "moderate"
-          ? "Hot-layer residency would halve the re-reads and pull this down to light."
-          : "Memory pressure is churning the page cache — pull the dial back toward the Goldilocks spot.";
+          ? "La residencia de capas calientes reduciría las re-lecturas a la mitad y esto bajaría a ligero."
+          : "La presión de memoria está batiendo la caché de páginas — acerca el dial al punto Ricitos.";
 
   // ---- quality ----
   const quality = clamp(
     activeQuant.quality +
-      model.resilience -
+      model.resilience +
+      (lora ? lora.boost : 0) +
+      t.qualityBonus -
       (s.prune ? 1.2 : 0) -
       (s.spec ? 0.4 : 0) -
-      (s.ctx < 1024 ? 1.4 : 0),
+      (s.ctx < 1024 ? 1.4 : 0) -
+      streamFrac * 2.5 * t.streamPenalty,
     55,
-    99.7
+    99.9
   );
 
   // ---- warnings & decisions ----
@@ -471,55 +592,70 @@ export function project(
         : `Needs ${fmtGB(ramUsed)} but the budget is ${fmtGB(budget)} — slide the streaming dial to ${sweet}%+ and the rest pages in from disk.`
     );
   if (s.offload > 0 && hw.vram > 0 && maxOffload <= 0)
-    warnings.push("VRAM is too small for any layers — offload disabled by the engine.");
+    warnings.push("La VRAM no alcanza para ninguna capa — el motor desactivó el offload.");
   if (s.threads > hw.threads * 1.25)
-    warnings.push("Threads oversubscribed beyond physical capacity — expect contention.");
+    warnings.push("Hilos sobresuscritos por encima de la capacidad física — espera contención.");
   if (recommended === null && sweet === null)
-    warnings.push(`${model.name} cannot fit this machine even at Q2_K fully streamed. Choose a smaller model.`);
+    warnings.push(`${model.name} no cabe en esta máquina ni en Q2_K totalmente streameado. Elige un modelo menor.`);
   if (zone === "crawl" && sweet !== null)
     warnings.push(
-      `Dial is past the Goldilocks spot (${sweet}%) — you're paying disk speed for RAM you don't need to free.`
+      `El dial pasó el punto Ricitos (${sweet}%) — estás pagando velocidad de disco por RAM que no necesitas liberar.`
     );
   if (diskBound)
     warnings.push(
-      `Decode is disk-bound — the ${disk.name} is the ceiling now. ${
+      `La decodificación está limitada por el disco — el ${disk.name} es ahora el techo. ${
         s.hotset && s.prefetch
-          ? "Read-ahead + hot layers are softening it."
-          : "Enable hot-layer residency and read-ahead bursts."
+          ? "La lectura anticipada + capas calientes lo están suavizando."
+          : "Activa la residencia de capas calientes y las ráfagas de lectura anticipada."
       }`
     );
   if (wear === "heavy")
     warnings.push(
-      "Estimated NAND writes are high — the page cache is churning. Staying inside the RAM budget keeps writes near zero."
+      "Las escrituras NAND estimadas son altas — la caché de páginas está batiéndose. Mantente dentro del presupuesto de RAM y las escrituras rozan el cero."
+    );
+  if (lora && model.params > 4)
+    warnings.push(
+      "El adaptador funciona, pero el combo ideal es base ≤ 3B 100% residente + LoRA: todo en RAM, sin streaming."
     );
 
   const decisions: string[] = [];
   decisions.push(
-    `Quantization pinned to ${activeQuant.label} → weights occupy ${fmtGB(modelGB)}${
-      quantSel === "auto" ? " (auto-selected for this RAM)" : ""
+    `Cuantización fijada en ${activeQuant.label} → los pesos ocupan ${fmtGB(modelGB)}${
+      quantSel === "auto" ? " (autoelegida para esta RAM)" : ""
     }`
   );
-  if (s.mmap) decisions.push("mmap weight streaming — only hot pages ever touch RAM");
+  decisions.push(
+    `Perfil de tarea «${t.label}» — ${t.hotLabel} residentes; lo que apenas se consulta se queda en disco`
+  );
+  if (lora)
+    decisions.push(
+      `Adaptador ${lora.label} inyectado → +${lora.boost} pts de calidad por ${lora.sizeMB} MB de RAM (swap en caliente, sin reiniciar)`
+    );
+  if (s.mmap) decisions.push("Pesos mapeados con mmap — solo las páginas calientes tocan la RAM");
   if (streamFrac > 0)
     decisions.push(
-      `Weight streaming at ${Math.round(streamFrac * 100)}% — ${fmtGB(streamedGB)} never loads into RAM, it's paged from the ${disk.name} as each token needs it`
+      `Streaming de pesos al ${Math.round(streamFrac * 100)}% — ${fmtGB(streamedGB)} nunca carga en RAM, se pagina del ${disk.name} cuando cada token lo necesita`
     );
   else if (sweet !== null && sweet > 0)
-    decisions.push(`Fits only with streaming ≥ ${sweet}% — the dial can rescue this config`);
+    decisions.push(`Solo cabe con streaming ≥ ${sweet}% — el dial puede rescatar esta config`);
   if (s.hotset && streamFrac > 0)
-    decisions.push("Hot-layer residency — frequent layers get pinned after the first pass, re-reads −45%");
+    decisions.push(
+      alignedHot
+        ? `Residencia de capas calientes alineada al perfil «${t.label}» → re-lecturas −58%`
+        : "Residencia de capas calientes — las frecuentes se fijan tras el primer pase, re-lecturas −45%"
+    );
   if (s.prefetch && streamFrac > 0)
-    decisions.push(`Read-ahead bursts — sequential ${disk.name} sweeps instead of random 4K thrash`);
+    decisions.push(`Ráfagas de lectura anticipada — barridos secuenciales del ${disk.name} en vez de thrash 4K aleatorio`);
   if (streamFrac > 0 && fits)
-    decisions.push("Inside budget → the page cache never evicts → NAND writes stay near zero");
-  if (s.kvQuant) decisions.push(`KV cache stored as Q8_0 → saves ${fmtGB(kvGB)}` );
-  if (s.flash) decisions.push("Flash-attention kernels cut context prefill by ~38%");
-  if (s.spec && model.params <= 4) decisions.push("Speculative draft decoding → +18% tokens/s");
-  if (s.affinity) decisions.push("Thread affinity locks workers to physical cores");
-  if (s.prune) decisions.push("Sliding-window pruning trims 25% of KV pressure");
+    decisions.push("Dentro del presupuesto → la caché de páginas nunca desaloja → escrituras NAND ≈ 0");
+  if (s.kvQuant) decisions.push(`Caché KV guardada en Q8_0 → ahorra ${fmtGB(kvGB)}`);
+  if (s.flash) decisions.push("Kernels de flash-attention recortan el prefill de contexto ~38%");
+  if (s.spec && model.params <= 4) decisions.push("Decodificación especulativa con borrador → +18% tokens/s");
+  if (s.affinity) decisions.push("Afinidad de hilos ancla los workers a núcleos físicos");
+  if (s.prune) decisions.push("La poda deslizante recorta un 25% de la presión de KV");
   if (effOffload > 0)
     decisions.push(
-      `${Math.round(effOffload * 100)}% of layers parked on ${hw.gpuName} (${fmtGB(offloadedGB)})`
+      `${Math.round(effOffload * 100)}% de las capas aparcadas en ${hw.gpuName} (${fmtGB(offloadedGB)})`
     );
 
   return {
@@ -532,6 +668,7 @@ export function project(
     zone,
     kvGB,
     overheadGB,
+    loraGB,
     offloadedGB,
     ramUsed,
     budget,

@@ -1,14 +1,14 @@
 import { useState } from "react";
-import type { Hardware, ModelSpec, Projection, Settings, Zone } from "../lib/engine";
-import { QUANTS, fmtGB } from "../lib/engine";
+import type { Hardware, ModelSpec, Projection, Settings, TaskMode, Zone } from "../lib/engine";
+import { LORAS, QUANTS, TASKS, fmtGB, taskById } from "../lib/engine";
 import { Ic, SliderRow, ToggleRow, useAnimatedNumber } from "./ui";
 
 const ZONE_META: Record<Zone, { label: string; cls: string }> = {
-  fit: { label: "full speed", cls: "text-teal border-teal/40" },
-  sweet: { label: "goldilocks spot", cls: "text-teal border-teal/40" },
-  coast: { label: "coasting", cls: "text-amber2 border-amber/40" },
-  crawl: { label: "crawling", cls: "text-coral border-coral/40" },
-  over: { label: "won't fit", cls: "text-coral border-coral/40" },
+  fit: { label: "velocidad plena", cls: "text-teal border-teal/40" },
+  sweet: { label: "punto ricitos", cls: "text-teal border-teal/40" },
+  coast: { label: "crucero", cls: "text-amber2 border-amber/40" },
+  crawl: { label: "a rastras", cls: "text-coral border-coral/40" },
+  over: { label: "no cabe", cls: "text-coral border-coral/40" },
 };
 
 const DISK_LABEL: Record<Hardware["storage"], string> = {
@@ -42,6 +42,7 @@ interface Props {
   onApplyPreset: (p: Preset) => void;
   onDeletePreset: (id: string) => void;
   onShrink: () => void;
+  onTask: (t: TaskMode) => void;
 }
 
 const ctxLabel = (v: number) => (v >= 1024 ? `${v / 1024}k` : `${v}`);
@@ -62,21 +63,24 @@ export default function TuningPanel({
   onApplyPreset,
   onDeletePreset,
   onShrink,
+  onTask,
 }: Props) {
   const [presetName, setPresetName] = useState("");
+  const task = taskById(settings.task ?? "chat");
   const tps = useAnimatedNumber(proj.tps);
   const qual = useAnimatedNumber(proj.quality);
 
   const residentPct = (proj.residentGB / hw.ram) * 100;
   const streamPct = (proj.streamedGB / hw.ram) * 100;
   const kvPct = (proj.kvGB / hw.ram) * 100;
+  const loraPct = (proj.loraGB / hw.ram) * 100;
   const ohPct = (proj.overheadGB / hw.ram) * 100;
   const zone = ZONE_META[proj.zone];
   const wearMeta: Record<string, { label: string; cls: string }> = {
-    none: { label: "nand idle", cls: "text-teal border-teal/40" },
-    light: { label: "nand-safe", cls: "text-teal border-teal/40" },
-    moderate: { label: "moderate wear", cls: "text-amber2 border-amber/40" },
-    heavy: { label: "heavy wear", cls: "text-coral border-coral/40" },
+    none: { label: "nand en reposo", cls: "text-teal border-teal/40" },
+    light: { label: "nand segura", cls: "text-teal border-teal/40" },
+    moderate: { label: "desgaste moderado", cls: "text-amber2 border-amber/40" },
+    heavy: { label: "desgaste alto", cls: "text-coral border-coral/40" },
   };
   const wm = wearMeta[proj.wear];
 
@@ -84,8 +88,8 @@ export default function TuningPanel({
     <section className="panel h-full flex flex-col">
       <div className="panel-head">
         <span className="sec-index">03</span>
-        <h2 className="sec-title">Tuning Console</h2>
-        <span className="ml-auto chip text-teal border-teal/40">adaptive engine</span>
+        <h2 className="sec-title">Consola de Ajuste</h2>
+        <span className="ml-auto chip text-teal border-teal/40">motor adaptativo</span>
       </div>
 
       <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-5 flex-1 overflow-y-auto">
@@ -95,9 +99,9 @@ export default function TuningPanel({
           <div>
             <div className="flex items-baseline justify-between mb-2">
               <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-dim">
-                Quantization
+                Cuantización
               </span>
-              <span className="font-mono text-[0.64rem] text-faint">weights @ {proj.activeQuant.label}</span>
+              <span className="font-mono text-[0.64rem] text-faint">pesos @ {proj.activeQuant.label}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -134,34 +138,68 @@ export default function TuningPanel({
             </div>
             {proj.recommended && quantSel !== "auto" && (
               <p className="text-[0.64rem] text-faint mt-1.5">
-                Engine suggests <span className="text-amber2">{proj.activeQuant.id === proj.recommended ? proj.activeQuant.label : QUANTS.find((q) => q.id === proj.recommended)?.label}</span> for this memory budget.
+                El motor sugiere <span className="text-amber2">{proj.activeQuant.id === proj.recommended ? proj.activeQuant.label : QUANTS.find((q) => q.id === proj.recommended)?.label}</span> para este presupuesto de memoria.
               </p>
             )}
+          </div>
+
+          {/* task mode */}
+          <div>
+            <div className="flex items-baseline justify-between mb-2">
+              <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-dim">
+                Modo de tarea
+              </span>
+              <span className="font-mono text-[0.64rem] text-faint">en RAM: {task.hotLabel}</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {TASKS.map((t) => {
+                const active = (settings.task ?? "chat") === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onTask(t.id)}
+                    title={t.desc}
+                    className={`chip py-1.5 px-2.5 text-[0.66rem] transition-all cursor-pointer flex items-center gap-1.5 ${
+                      active
+                        ? "border-teal text-teal bg-teal/10 shadow-[0_0_12px_rgba(61,220,191,0.25)]"
+                        : "hover:border-line2 hover:text-fog"
+                    }`}
+                  >
+                    <Ic name={t.icon} size={12} /> {t.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[0.64rem] text-faint mt-1.5 leading-snug">
+              {task.desc} Cambiar de modo reajusta el contexto, recoloca el notch turquesa e intercambia
+              el adaptador LoRA en caliente — sin reiniciar el modelo.
+            </p>
           </div>
 
           {/* sliders */}
           <div className="space-y-3.5 rounded-[10px] border border-line bg-deep/40 p-3.5">
             <SliderRow
-              label="Context window"
+              label="Ventana de contexto"
               display={ctxLabel(settings.ctx)}
               value={settings.ctx}
               min={256}
               max={16384}
               step={256}
               onChange={(v) => onSettings({ ctx: v })}
-              hint="Longer memory costs KV cache. 2k–4k is the thrift zone."
+              hint="Más memoria cuesta caché KV. 2k–4k es la zona de ahorro."
             />
             <SliderRow
-              label="Worker threads"
+              label="Hilos de trabajo"
               display={`${settings.threads}`}
               value={settings.threads}
               min={1}
               max={32}
               onChange={(v) => onSettings({ threads: v })}
-              hint={`Machine has ${hw.threads} logical threads.`}
+              hint={`La máquina tiene ${hw.threads} hilos lógicos.`}
             />
             <SliderRow
-              label="Batch size"
+              label="Tamaño de lote"
               display={`${settings.batch}`}
               value={settings.batch}
               min={4}
@@ -171,19 +209,19 @@ export default function TuningPanel({
             />
             {hw.vram > 0 ? (
               <SliderRow
-                label="GPU offload"
+                label="Offload a GPU"
                 display={`${settings.offload}%`}
                 value={settings.offload}
                 min={0}
                 max={100}
                 step={5}
                 onChange={(v) => onSettings({ offload: v })}
-                hint={`${hw.gpuName} · ${hw.vram} GB VRAM — engine caps this to what actually fits.`}
+                hint={`${hw.gpuName} · ${hw.vram} GB VRAM — el motor lo limita a lo que de verdad cabe.`}
               />
             ) : (
               <div className="flex items-center gap-2 text-[0.64rem] text-faint">
                 <Ic name="gpu" size={13} className="text-faint" />
-                No discrete GPU detected — pure CPU path, mmap keeps it honest.
+                Sin GPU dedicada — ruta pura de CPU; mmap la mantiene honesta.
               </div>
             )}
           </div>
@@ -191,84 +229,133 @@ export default function TuningPanel({
           {/* toggles */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <ToggleRow
-              label="mmap weights"
-              desc="Stream weights from disk; RAM holds only hot pages"
+              label="Pesos con mmap"
+              desc="Pesos streameados del disco; la RAM solo retiene páginas calientes"
               on={settings.mmap}
               onChange={(v) => onSettings({ mmap: v })}
-              tag="saves RAM"
+              tag="ahorra RAM"
             />
             <ToggleRow
-              label="Read-ahead bursts"
-              desc="Prefetch layers in sequential sweeps — no random 4K thrash"
+              label="Ráfagas read-ahead"
+              desc="Precarga capas en barridos secuenciales — sin thrash 4K aleatorio"
               on={settings.prefetch}
               onChange={(v) => onSettings({ prefetch: v })}
-              tag="SSD-friendly"
+              tag="amigo del SSD"
             />
             <ToggleRow
-              label="Hot-layer residency"
-              desc="Pin frequent layers in RAM after their first pass"
+              label="Capas calientes"
+              desc="Fija en RAM las capas que la tarea consulta, tras su primer pase"
               on={settings.hotset}
               onChange={(v) => onSettings({ hotset: v })}
-              tag="−45% re-reads"
+              tag="−58% lecturas"
             />
             <ToggleRow
               label="Flash attention"
-              desc="Fused kernels, faster prefill, less KV traffic"
+              desc="Kernels fusionados, prefill más rápido, menos tráfico de KV"
               on={settings.flash}
               onChange={(v) => onSettings({ flash: v })}
               tag="+8% t/s"
             />
             <ToggleRow
-              label="Quantized KV"
-              desc="Store KV cache in Q8_0 instead of F16"
+              label="KV cuantizada"
+              desc="Guarda la caché KV en Q8_0 en vez de F16"
               on={settings.kvQuant}
               onChange={(v) => onSettings({ kvQuant: v })}
               tag="½ KV"
             />
             <ToggleRow
-              label="Context pruning"
-              desc="Sliding window drops distant tokens under pressure"
+              label="Poda de contexto"
+              desc="Ventana deslizante que descarta tokens lejanos bajo presión"
               on={settings.prune}
               onChange={(v) => onSettings({ prune: v })}
               tag="-25% KV"
             />
             <ToggleRow
-              label="Speculative decode"
-              desc="Tiny draft model verifies tokens ahead of time"
+              label="Decod. especulativa"
+              desc="Un modelo borrador diminuto verifica tokens por adelantado"
               on={settings.spec}
               onChange={(v) => onSettings({ spec: v })}
-              tag={model.params <= 4 ? "+18% t/s" : "small models only"}
+              tag={model.params <= 4 ? "+18% t/s" : "solo modelos pequeños"}
             />
             <ToggleRow
-              label="Core affinity"
-              desc="Pin workers to physical cores, avoid SMT thrash"
+              label="Afinidad de núcleos"
+              desc="Ancla los workers a núcleos físicos, evita el thrash de SMT"
               on={settings.affinity}
               onChange={(v) => onSettings({ affinity: v })}
               tag="+5% t/s"
             />
           </div>
 
+          {/* expert adapters (LoRA) */}
+          <div>
+            <div className="flex items-baseline justify-between mb-2">
+              <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-dim">
+                Adaptadores de experto (LoRA)
+              </span>
+              <span className="font-mono text-[0.64rem] text-faint">
+                {settings.lora === "none" ? "base pura" : "swap en caliente · milisegundos"}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSettings({ lora: "none" })}
+                className={`chip py-1.5 px-2.5 text-[0.66rem] transition-all cursor-pointer ${
+                  settings.lora === "none"
+                    ? "border-sky text-sky bg-sky/10 shadow-[0_0_12px_rgba(91,158,255,0.25)]"
+                    : "hover:border-line2 hover:text-fog"
+                }`}
+              >
+                Sin adaptador
+              </button>
+              {LORAS.map((l) => {
+                const active = settings.lora === l.id;
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => onSettings({ lora: l.id })}
+                    title={l.desc}
+                    className={`chip py-1.5 px-2.5 text-[0.66rem] transition-all cursor-pointer ${
+                      active
+                        ? "border-sky text-sky bg-sky/10 shadow-[0_0_12px_rgba(91,158,255,0.25)]"
+                        : "hover:border-line2 hover:text-fog"
+                    }`}
+                  >
+                    {l.label}
+                    <span className="opacity-60 ml-1">{l.sizeMB} MB · +{l.boost}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[0.64rem] text-faint mt-1.5 leading-snug">
+              El combo ideal: una base ≤ 3B que vive 100% en RAM + un adaptador de ~150 MB. La memoria
+              nunca pasa de ~2 GB, la velocidad no se toca y la base se comporta como un modelo mayor,
+              experto en tu tarea. El motor los inyecta y retira sin reiniciar nada.
+            </p>
+          </div>
+
           {/* ------- the Goldilocks dial ------- */}
           <div className="rounded-[10px] border border-amber/25 bg-amber/[0.04] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-amber2 flex items-center gap-1.5">
-                <Ic name="gauge" size={13} /> Weight streaming
+                <Ic name="gauge" size={13} /> Streaming de pesos
               </span>
               <span className={`chip ${zone.cls} transition-colors`}>{zone.label}</span>
             </div>
             <p className="text-[0.64rem] text-dim leading-snug">
-              Load only the layers each token actually needs; the rest pages in from your{" "}
-              <span className="text-fog">{DISK_LABEL[hw.storage]}</span> on demand. Sliding right runs on
-              weaker hardware but costs speed — more optimized is slower. The teal notch is the
-              Goldilocks spot: maximum speed that still fits. Reads stay sequential and NAND writes
-              stay near zero — the SSD doesn't pay for it.
+              Carga solo las capas que cada token necesita de verdad; el resto se pagina desde tu{" "}
+              <span className="text-fog">{DISK_LABEL[hw.storage]}</span> bajo demanda. Deslizar a la derecha
+              funciona en hardware más débil pero cuesta velocidad — más optimizado es más lento. El notch
+              turquesa es el punto Ricitos: la máxima velocidad que aún cabe. Las lecturas siguen siendo
+              secuenciales y las escrituras NAND rozan el cero — el SSD no paga la fiesta.
             </p>
             <div className="relative pt-1.5 pb-0.5">
               {proj.sweet !== null && proj.sweet > 0 && (
                 <div
                   className="absolute top-0 bottom-3 w-[2px] bg-teal z-10 pointer-events-none"
                   style={{ left: `${proj.sweet}%` }}
-                  title={`Goldilocks spot: ${proj.sweet}%`}
+                  title={`Punto Ricitos: ${proj.sweet}%`}
                 >
                   <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-teal shadow-[0_0_9px_rgba(61,220,191,0.95)]" />
                 </div>
@@ -284,18 +371,18 @@ export default function TuningPanel({
               />
             </div>
             <div className="flex items-center justify-between font-mono text-[0.56rem] text-faint uppercase tracking-[0.14em]">
-              <span>full residency</span>
+              <span>residencia total</span>
               <span className="normal-case tracking-normal text-[0.62rem] text-fog tabular-nums">
                 {settings.stream === 0
-                  ? "all weights resident"
-                  : `${settings.stream}% streamed · ${fmtGB(proj.streamedGB)} stays on disk`}
+                  ? "todos los pesos en RAM"
+                  : `${settings.stream}% streameado · ${fmtGB(proj.streamedGB)} en disco`}
               </span>
-              <span>max stream</span>
+              <span>máx. stream</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap min-h-[1.6rem]">
               {proj.sweet === null ? (
                 <span className="text-[0.64rem] text-coral">
-                  Too big even fully streamed — the hot slice alone needs more than this budget.
+                  Demasiado grande incluso streameado al máximo — solo el corte caliente supera este presupuesto.
                 </span>
               ) : proj.sweet > 0 && settings.stream !== proj.sweet ? (
                 <button
@@ -305,8 +392,8 @@ export default function TuningPanel({
                 >
                   <Ic name="feather" size={11} className="text-teal" />
                   {settings.stream < proj.sweet
-                    ? `stream ${proj.sweet}% to make it fit`
-                    : `snap back to the spot (${proj.sweet}%)`}
+                    ? `streamea el ${proj.sweet}% para que quepa`
+                    : `volver al punto (${proj.sweet}%)`}
                 </button>
               ) : proj.sweet === 0 && settings.stream > 15 ? (
                 <button
@@ -314,11 +401,11 @@ export default function TuningPanel({
                   className="btn btn-ghost py-1 px-2.5 text-[0.62rem]"
                   onClick={() => onSettings({ stream: 0 })}
                 >
-                  <Ic name="zap" size={11} className="text-amber" /> it fits natively — go full speed
+                  <Ic name="zap" size={11} className="text-amber" /> cabe nativo — a velocidad plena
                 </button>
               ) : settings.stream === proj.sweet && proj.sweet > 0 ? (
                 <span className="text-[0.64rem] text-teal flex items-center gap-1.5">
-                  <Ic name="feather" size={11} /> balanced — slowest it can be, fastest it should be
+                  <Ic name="feather" size={11} /> equilibrio — lo más lento que puede ser, lo más rápido que debe
                 </span>
               ) : null}
             </div>
@@ -330,25 +417,26 @@ export default function TuningPanel({
               <div className="flex items-center gap-2 mb-1.5">
                 <Ic name="disk" size={13} className="text-sky" />
                 <span className="font-display text-[0.62rem] font-semibold tracking-[0.18em] uppercase text-faint">
-                  Disk wear
+                  Desgaste de disco
                 </span>
                 <span className={`ml-auto chip py-0.5 px-1.5 text-[0.56rem] ${wm.cls}`}>{wm.label}</span>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[0.62rem] text-dim tabular-nums">
                 <span>
-                  reads{" "}
+                  lecturas{" "}
                   {proj.diskReadsGBph >= 1000
                     ? `${(proj.diskReadsGBph / 1024).toFixed(1)} TB/h`
                     : `${proj.diskReadsGBph >= 10 ? proj.diskReadsGBph.toFixed(0) : proj.diskReadsGBph.toFixed(1)} GB/h`}
                 </span>
                 <span className="text-sky">
-                  writes {proj.diskWritesGBph < 0.1 ? "<0.1" : proj.diskWritesGBph.toFixed(1)} GB/h
+                  escrituras {proj.diskWritesGBph < 0.1 ? "<0.1" : proj.diskWritesGBph.toFixed(1)} GB/h
                 </span>
-                <span className="text-faint">≈ {((proj.diskWritesGBph * 730) / 1024).toFixed(2)} TB/yr @ 2 h·day</span>
+                <span className="text-faint">≈ {((proj.diskWritesGBph * 730) / 1024).toFixed(2)} TB/año @ 2 h·día</span>
               </div>
               <p className="text-[0.62rem] text-faint mt-1.5 leading-snug">
-                {proj.wearNote} NAND endurance is burned by <span className="text-dim">writes</span>, not reads —
-                the engine keeps the page cache warm and reads sequential so streaming stays read-only.
+                {proj.wearNote} La resistencia NAND se consume con <span className="text-dim">escrituras</span>,
+                no con lecturas — el motor mantiene la caché caliente y lee en secuencial para que el
+                streaming sea de solo lectura.
               </p>
             </div>
           )}
@@ -369,27 +457,26 @@ export default function TuningPanel({
                 {qual.toFixed(1)}
                 <span className="text-[0.9rem]">%</span>
               </div>
-              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">quality kept</div>
+              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">calidad conservada</div>
             </div>
             <div className="rounded-[12px] border border-line bg-deep/60 p-3 text-center">
               <div className="font-display font-bold text-[1.7rem] leading-none text-sky tabular-nums">
                 {(proj.ttft / 1000).toFixed(2)}
                 <span className="text-[0.9rem]">s</span>
               </div>
-              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">first token</div>
+              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">primer token</div>
             </div>
           </div>
 
           {/* memory composition */}
           <div className="rounded-[10px] border border-line bg-raise/50 p-3">
             <div className="flex items-baseline justify-between mb-2">
-              <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint">
-                Memory map
-              </span>
-              <span className={`font-mono text-[0.7rem] ${proj.fits ? "text-teal" : "text-coral"}`}>
-                {proj.fits ? "within budget" : `${fmtGB(proj.ramUsed - proj.budget)} over budget`}
-              </span>
-            </div>
+                <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint">
+                  Mapa de memoria
+                </span>
+                <span className={`font-mono text-[0.7rem] ${proj.fits ? "text-teal" : "text-coral"}`}>
+                  {proj.fits ? "dentro del presupuesto" : `${fmtGB(proj.ramUsed - proj.budget)} sobre el presupuesto`}
+                </span>            </div>
             <div className="relative h-3.5 rounded-md bg-[#1a2532] border border-line overflow-hidden flex">
               <div className="h-full bg-gradient-to-r from-[#8a5c00] to-amber transition-all duration-700" style={{ width: `${residentPct}%` }} title="resident weights (in RAM)" />
               {streamPct > 0 && (
@@ -403,8 +490,15 @@ export default function TuningPanel({
                   title={`streamed from disk on demand — ${fmtGB(proj.streamedGB)} never resident`}
                 />
               )}
-              <div className="h-full bg-gradient-to-r from-[#1f4d7e] to-sky transition-all duration-700" style={{ width: `${kvPct}%` }} title="KV cache" />
-              <div className="h-full bg-[#3d5065] transition-all duration-700" style={{ width: `${ohPct}%` }} title="runtime overhead" />
+              <div className="h-full bg-gradient-to-r from-[#1f4d7e] to-sky transition-all duration-700" style={{ width: `${kvPct}%` }} title="caché KV" />
+              {loraPct > 0 && (
+                <div
+                  className="h-full bg-gradient-to-r from-[#2c4a63] to-[#7d93a8] transition-all duration-700"
+                  style={{ width: `${loraPct}%` }}
+                  title="adaptador LoRA"
+                />
+              )}
+              <div className="h-full bg-[#3d5065] transition-all duration-700" style={{ width: `${ohPct}%` }} title="overhead del runtime" />
               <div
                 className="absolute top-[-3px] bottom-[-3px] w-[2px] bg-fog/80"
                 style={{ left: `${Math.min((proj.budget / hw.ram) * 100, 100)}%` }}
@@ -412,16 +506,19 @@ export default function TuningPanel({
               />
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[0.62rem] font-mono text-dim">
-              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> resident {fmtGB(proj.residentGB)}</span>
+              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> residentes {fmtGB(proj.residentGB)}</span>
               {proj.streamedGB > 0.01 && (
                 <span className="flex items-center gap-1.5 text-amber2">
-                  <i className="w-2 h-2 rounded-[3px] inline-block" style={{ backgroundImage: "repeating-linear-gradient(-45deg, rgba(242,184,57,0.55) 0 3px, rgba(242,184,57,0.12) 3px 6px)" }} /> paged from disk {fmtGB(proj.streamedGB)}
+                  <i className="w-2 h-2 rounded-[3px] inline-block" style={{ backgroundImage: "repeating-linear-gradient(-45deg, rgba(242,184,57,0.55) 0 3px, rgba(242,184,57,0.12) 3px 6px)" }} /> paginado del disco {fmtGB(proj.streamedGB)}
                 </span>
               )}
               {proj.offloadedGB > 0.01 && (
                 <span className="flex items-center gap-1.5 text-teal"><i className="w-2 h-2 rounded-[3px] bg-teal inline-block" /> on GPU {fmtGB(proj.offloadedGB)}</span>
               )}
               <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-sky inline-block" /> KV {fmtGB(proj.kvGB)}</span>
+              {proj.loraGB > 0.001 && (
+                <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-[#7d93a8] inline-block" /> LoRA {fmtGB(proj.loraGB)}</span>
+              )}
               <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-[#3d5065] inline-block" /> runtime {fmtGB(proj.overheadGB)}</span>
             </div>
           </div>
@@ -437,7 +534,7 @@ export default function TuningPanel({
               ))}
               {!proj.fits && proj.recommended && (
                 <button type="button" className="btn btn-ghost py-1.5 text-[0.68rem] w-full justify-center" onClick={onShrink}>
-                  <Ic name="zap" size={13} className="text-amber" /> Shrink to fit — drop to {QUANTS.find((q) => q.id === proj.recommended)?.label}
+                  <Ic name="zap" size={13} className="text-amber" /> Encoger para caber — bajar a {QUANTS.find((q) => q.id === proj.recommended)?.label}
                 </button>
               )}
             </div>
@@ -448,7 +545,7 @@ export default function TuningPanel({
             <div className="flex items-center gap-2 mb-2">
               <Ic name="layers" size={14} className="text-teal" />
               <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-teal">
-                What the engine decided
+                Lo que decidió el motor
               </span>
             </div>
             <ul className="space-y-1.5">
@@ -463,7 +560,7 @@ export default function TuningPanel({
           {/* presets */}
           <div className="rounded-[10px] border border-line bg-deep/40 p-3">
             <div className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint mb-2">
-              Saved tunings
+              Ajustes guardados
             </div>
             <div className="flex gap-2 mb-2">
               <input
@@ -475,7 +572,7 @@ export default function TuningPanel({
                     setPresetName("");
                   }
                 }}
-                placeholder="e.g. quiet-night-mode"
+                placeholder="p. ej. modo-noche"
                 className="flex-1 min-w-0 bg-raise border border-line2 rounded-[8px] px-2.5 py-1.5 text-[0.72rem] font-mono text-fog placeholder:text-faint outline-none focus:border-amber transition-colors"
               />
               <button
@@ -487,11 +584,11 @@ export default function TuningPanel({
                   setPresetName("");
                 }}
               >
-                <Ic name="save" size={12} /> Save
+                <Ic name="save" size={12} /> Guardar
               </button>
             </div>
             {presets.length === 0 ? (
-              <p className="text-[0.64rem] text-faint">Nothing saved yet — dial in a setup and keep it for later.</p>
+              <p className="text-[0.64rem] text-faint">Nada guardado aún — ajusta una configuración y guárdala para después.</p>
             ) : (
               <ul className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
                 {presets.map((p) => (
@@ -521,11 +618,11 @@ export default function TuningPanel({
                 disabled={!proj.fits || status === "loading" || (proj.recommended === null && proj.sweet === null)}
               >
                 <Ic name="play" size={15} strokeWidth={2} />
-                {status === "loading" ? "Loading weights…" : `Ignite ${model.name}`}
+                {status === "loading" ? "Cargando pesos…" : `Encender ${model.name}`}
               </button>
             ) : (
               <button type="button" className="btn btn-coral flex-1 justify-center py-3 text-[0.9rem]" onClick={onUnload}>
-                <Ic name="stop" size={14} strokeWidth={2} /> Unload model
+                <Ic name="stop" size={14} strokeWidth={2} /> Descargar modelo
               </button>
             )}
           </div>
