@@ -14,6 +14,7 @@ export interface Hardware {
   vram: number; // GB, 0 = iGPU / none
   memClass: MemClass;
   storage: StorageKind;
+  isa?: "x86_64" | "arm64"; // AVX2 vs NEON dot-product kernels
 }
 
 export interface Quant {
@@ -533,8 +534,9 @@ export function project(
   const threadRatio = clamp(s.threads / hw.threads, 0.2, 1.15);
   const threadFactor = 0.4 + 0.6 * Math.sqrt(Math.min(threadRatio, 1));
 
+  const isaFactor = hw.isa === "arm64" ? 0.94 : 1; // NEON dotprod trails AVX2 slightly
   const cpuCompute =
-    (hw.threads * hw.ghz * 3.1 * 0.3 * threadFactor *
+    (hw.threads * hw.ghz * 3.1 * 0.3 * threadFactor * isaFactor *
       (s.flash ? 1.08 : 1) *
       (s.spec && model.params <= 4 ? 1.18 : 1) *
       (s.affinity ? 1.05 : 1)) /

@@ -320,6 +320,29 @@ input[type="range"]:disabled {
   border-color: var(--color-amber);
 }
 
+/* ---------- text / number inputs ---------- */
+.inp {
+  background: var(--color-raise);
+  border: 1px solid var(--color-line2);
+  border-radius: 8px;
+  color: var(--color-fog);
+  font-size: 0.78rem;
+  padding: 0.38rem 0.6rem;
+  width: 100%;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.inp:hover {
+  border-color: rgba(242, 184, 57, 0.35);
+}
+.inp:focus {
+  border-color: var(--color-amber);
+  box-shadow: 0 0 0 3px rgba(242, 184, 57, 0.1);
+}
+.inp::placeholder {
+  color: var(--color-faint);
+}
+
 /* ---------- toggle ---------- */
 .tgl {
   width: 38px;

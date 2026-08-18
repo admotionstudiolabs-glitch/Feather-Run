@@ -55,7 +55,11 @@ const DEFAULT_CONFIG: Config = {
 export default function App() {
   const [config, setConfig] = useState<Config>(() => {
     const c = loadLS<Config>("featherrun.config", DEFAULT_CONFIG);
-    return { ...c, settings: { ...DEFAULT_CONFIG.settings, ...c.settings } };
+    return {
+      ...c,
+      hw: { ...DEFAULT_CONFIG.hw, ...c.hw },
+      settings: { ...DEFAULT_CONFIG.settings, ...c.settings },
+    };
   });
   const { hw, modelId, quant, settings } = config;
 
