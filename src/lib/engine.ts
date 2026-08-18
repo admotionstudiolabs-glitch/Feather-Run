@@ -180,6 +180,25 @@ export function taskById(id: TaskMode): TaskProfile {
   return TASKS.find((t) => t.id === id) ?? TASKS[0];
 }
 
+/* Reales, públicos y curados en Hugging Face (todos sirven GGUF listos para llama.cpp) */
+export const MODEL_REPOS: Record<string, string> = {
+  qwen05: "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+  tinyllama: "TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF",
+  llama1b: "bartowski/Llama-3.2-1B-Instruct-GGUF",
+  gemma2b: "bartowski/gemma-2-2b-it-GGUF",
+  qwen3b: "Qwen/Qwen2.5-3B-Instruct-GGUF",
+  llama3b: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+  phi35: "bartowski/Phi-3.5-mini-instruct-GGUF",
+  mistral7b: "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
+  llama8b: "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+};
+
+export const hfRepoUrl = (modelId: string) => `https://huggingface.co/${MODEL_REPOS[modelId] ?? ""}`;
+export const hfTreeUrl = (modelId: string) =>
+  `https://huggingface.co/api/models/${MODEL_REPOS[modelId] ?? ""}/tree/main`;
+export const hfFileUrl = (modelId: string, path: string) =>
+  `https://huggingface.co/${MODEL_REPOS[modelId] ?? ""}/resolve/main/${path}`;
+
 export const MODELS: ModelSpec[] = [
   {
     id: "qwen05",

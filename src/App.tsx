@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LORAS,
   PRESETS,
+  QUANTS,
   SCAN_LINES,
   applyTaskProfile,
   autoSettings,
@@ -17,6 +18,8 @@ import {
   type Settings,
   type TaskMode,
 } from "./lib/engine";
+import DownloadManager from "./components/DownloadManager";
+import CloudPanel from "./components/CloudPanel";
 import HardwarePanel from "./components/HardwarePanel";
 import ModelLibrary from "./components/ModelLibrary";
 import TuningPanel, { type Preset } from "./components/TuningPanel";
@@ -74,6 +77,9 @@ export default function App() {
 
   const model = useMemo(() => modelById(modelId), [modelId]);
   const proj = useMemo(() => project(hw, model, quant, settings), [hw, model, quant, settings]);
+  const recommendedLabel = proj.recommended
+    ? QUANTS.find((q) => q.id === proj.recommended)?.label ?? null
+    : null;
 
   const bootRef = useRef(false);
   const launchRef = useRef<number | undefined>(undefined);
@@ -397,6 +403,19 @@ export default function App() {
           </Reveal>
         </div>
 
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <Reveal className="xl:col-span-5" delay={60}>
+            <div className="h-[620px]">
+              <DownloadManager selectedModelId={modelId} recommendedLabel={recommendedLabel} />
+            </div>
+          </Reveal>
+          <Reveal className="xl:col-span-7" delay={120}>
+            <div className="h-[620px]">
+              <CloudPanel model={model} proj={proj} />
+            </div>
+          </Reveal>
+        </div>
+
         {sessionStrip}
 
         <footer className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-3 border-t border-line/60">
@@ -434,7 +453,7 @@ function SessionStrip({ sessions }: { sessions: Session[] }) {
   return (
     <div ref={ref} className="reveal panel">
       <div className="panel-head">
-        <span className="sec-index">05</span>
+        <span className="sec-index">07</span>
         <h2 className="sec-title">Registro de sesiones</h2>
         <span className="ml-auto chip">{sessions.length} ejecuciones · mejor {best ? best.toFixed(1) : "—"} t/s</span>
       </div>
