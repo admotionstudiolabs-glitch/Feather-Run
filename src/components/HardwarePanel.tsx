@@ -9,6 +9,7 @@ interface Props {
   ramUsed: number;
   budget: number;
   fits: boolean;
+  streamedGB: number;
   onField: (patch: Partial<Hardware>) => void;
   onPreset: (id: string) => void;
   onRescan: () => void;
@@ -50,6 +51,7 @@ export default function HardwarePanel({
   ramUsed,
   budget,
   fits,
+  streamedGB,
   onField,
   onPreset,
   onRescan,
@@ -228,6 +230,11 @@ export default function HardwarePanel({
           <p className="text-[0.62rem] text-faint mt-1.5 leading-snug">
             80% of RAM is reserved for the model. The notch marks the budget line — stay left of it.
           </p>
+          {streamedGB > 0.01 && (
+            <p className="text-[0.62rem] text-amber2/90 mt-1 font-mono fadeup">
+              + {fmtGB(streamedGB)} paged from disk on demand — never resident
+            </p>
+          )}
         </div>
       </div>
     </section>

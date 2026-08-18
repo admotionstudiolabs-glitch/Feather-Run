@@ -39,6 +39,7 @@ export interface Settings {
   threads: number;
   batch: number;
   offload: number; // % of layers to GPU
+  stream: number; // % of RAM-side weights lazy-paged from disk (Goldilocks dial)
   mmap: boolean;
   flash: boolean;
   kvQuant: boolean;
@@ -47,10 +48,16 @@ export interface Settings {
   affinity: boolean;
 }
 
+export type Zone = "fit" | "sweet" | "coast" | "crawl" | "over";
+
 export interface Projection {
   activeQuant: Quant;
   recommended: string | null;
   modelGB: number;
+  residentGB: number; // model bytes actually resident in RAM
+  streamedGB: number; // model bytes paged in from disk on demand
+  sweet: number | null; // Goldilocks stream % (null = impossible even streamed)
+  zone: Zone;
   kvGB: number;
   overheadGB: number;
   offloadedGB: number;
@@ -271,12 +278,23 @@ function bandwidth(hw: Hardware, params: number): number {
   return base + (params <= 2 ? 7 : 0); // tiny models live closer to cache
 }
 
+/* Weight streaming: how well each disk class tolerates paging model layers.
+   keep    = fraction of full-resident speed retained when 100% streamed
+   prefetch = extra first-token latency (ms) when 100% streamed            */
+const DISK: Record<StorageKind, { name: string; keep: number; prefetch: number }> = {
+  nvme: { name: "NVMe", keep: 0.5, prefetch: 450 },
+  ssd: { name: "SSD", keep: 0.24, prefetch: 1500 },
+  emmc: { name: "eMMC", keep: 0.13, prefetch: 2400 },
+  hdd: { name: "HDD", keep: 0.07, prefetch: 5200 },
+};
+
 export function autoSettings(hw: Hardware, model: ModelSpec): Settings {
   return {
     ctx: hw.ram <= 6 ? 1024 : hw.ram <= 16 ? 4096 : 8192,
     threads: clamp(Math.round(hw.threads * 0.75), 2, 16),
     batch: hw.ram >= 16 ? 32 : 16,
     offload: hw.vram > 0 ? 100 : 0,
+    stream: 0,
     mmap: true,
     flash: true,
     kvQuant: hw.ram <= 16,
@@ -322,8 +340,33 @@ export function project(
   const effOffload = s.offload > 0 ? Math.min(s.offload / 100, maxOffload) : 0;
   const offloadedGB = modelGB * effOffload;
 
-  const ramUsed = modelGB - offloadedGB + kvGB + overheadGB;
+  // ---- weight streaming (the Goldilocks dial) ----
+  const disk = DISK[hw.storage];
+  const streamFrac = clamp(s.stream, 0, 95) / 100;
+  const ramModelFull = modelGB - offloadedGB; // the part that would live in RAM
+  const hotSliceGB = Math.max(0.15, ramModelFull * 0.06); // embed + lm_head + a few layers stay hot
+  const residentGB =
+    streamFrac === 0 ? ramModelFull : Math.max(hotSliceGB, ramModelFull * (1 - streamFrac));
+  const streamedGB = streamFrac === 0 ? 0 : ramModelFull - residentGB;
+
+  const ramUsed = residentGB + kvGB + overheadGB;
   const fits = ramUsed <= budget;
+
+  // smallest stream % that fits the budget — the Goldilocks spot
+  const headroom = budget - kvGB - overheadGB;
+  const sweet: number | null =
+    ramModelFull <= headroom
+      ? 0
+      : hotSliceGB > headroom
+        ? null
+        : clamp(Math.ceil((1 - headroom / ramModelFull) * 100), 5, 95);
+
+  let zone: Zone;
+  if (!fits) zone = "over";
+  else if (sweet !== null && sweet > 0) {
+    const d = s.stream - sweet;
+    zone = d <= 12 ? "sweet" : d <= 30 ? "coast" : "crawl";
+  } else zone = s.stream <= 15 ? "fit" : s.stream <= 45 ? "coast" : "crawl";
 
   // ---- throughput ----
   const flopsPerTok = 2 * model.params; // GFLOP per token
@@ -348,6 +391,9 @@ export function project(
     const gpuTps = Math.min(gpuCompute, gpuBw);
     tps = Math.max(gpuTps * Math.pow(effOffload, 0.85) + cpuTps * (1 - effOffload) * 0.4, cpuTps);
   }
+  // streamed layers must be read from disk on every pass — the price of fitting
+  const streamMult = 1 - streamFrac * (1 - disk.keep);
+  tps *= streamMult;
   if (!fits) tps *= 0.35; // paging death-spiral
   tps = clamp(tps, 0.4, 240);
 
@@ -356,7 +402,8 @@ export function project(
     130 +
       s.ctx * 0.021 * (s.flash ? 0.62 : 1) +
       (hw.storage === "hdd" || hw.storage === "emmc" ? 380 : 0) +
-      (effOffload > 0 ? -40 : 0)
+      (effOffload > 0 ? -40 : 0) +
+      streamFrac * disk.prefetch
   );
 
   // ---- quality ----
@@ -374,14 +421,20 @@ export function project(
   const warnings: string[] = [];
   if (!fits)
     warnings.push(
-      `Needs ${fmtGB(ramUsed)} but the budget is ${fmtGB(budget)} — the OS will page and speed collapses. Drop a quant or shrink context.`
+      sweet === null
+        ? `Needs ${fmtGB(ramUsed)} vs a ${fmtGB(budget)} budget, and even full streaming can't rescue it here.`
+        : `Needs ${fmtGB(ramUsed)} but the budget is ${fmtGB(budget)} — slide the streaming dial to ${sweet}%+ and the rest pages in from disk.`
     );
   if (s.offload > 0 && hw.vram > 0 && maxOffload <= 0)
     warnings.push("VRAM is too small for any layers — offload disabled by the engine.");
   if (s.threads > hw.threads * 1.25)
     warnings.push("Threads oversubscribed beyond physical capacity — expect contention.");
-  if (recommended === null)
-    warnings.push(`${model.name} cannot fit this machine even at Q2_K. Choose a smaller model.`);
+  if (recommended === null && sweet === null)
+    warnings.push(`${model.name} cannot fit this machine even at Q2_K fully streamed. Choose a smaller model.`);
+  if (zone === "crawl" && sweet !== null)
+    warnings.push(
+      `Dial is past the Goldilocks spot (${sweet}%) — you're paying disk speed for RAM you don't need to free.`
+    );
 
   const decisions: string[] = [];
   decisions.push(
@@ -390,6 +443,12 @@ export function project(
     }`
   );
   if (s.mmap) decisions.push("mmap weight streaming — only hot pages ever touch RAM");
+  if (streamFrac > 0)
+    decisions.push(
+      `Weight streaming at ${Math.round(streamFrac * 100)}% — ${fmtGB(streamedGB)} never loads into RAM, it's paged from the ${disk.name} as each token needs it`
+    );
+  else if (sweet !== null && sweet > 0)
+    decisions.push(`Fits only with streaming ≥ ${sweet}% — the dial can rescue this config`);
   if (s.kvQuant) decisions.push(`KV cache stored as Q8_0 → saves ${fmtGB(kvGB)}` );
   if (s.flash) decisions.push("Flash-attention kernels cut context prefill by ~38%");
   if (s.spec && model.params <= 4) decisions.push("Speculative draft decoding → +18% tokens/s");
@@ -404,6 +463,10 @@ export function project(
     activeQuant,
     recommended,
     modelGB,
+    residentGB,
+    streamedGB,
+    sweet,
+    zone,
     kvGB,
     overheadGB,
     offloadedGB,
@@ -417,6 +480,14 @@ export function project(
     warnings,
     decisions,
   };
+}
+
+/* Adaptive auto-tune: base settings + streaming rescue when the model is over budget */
+export function autoTune(hw: Hardware, model: ModelSpec): Settings {
+  const s = autoSettings(hw, model);
+  const p = project(hw, model, "auto", s);
+  if (!p.fits && p.sweet !== null) s.stream = p.sweet;
+  return s;
 }
 
 /* Lightweight per-model preview for library cards */

@@ -3,6 +3,7 @@ import {
   PRESETS,
   SCAN_LINES,
   autoSettings,
+  autoTune,
   fmtGB,
   loadLS,
   loadLSArr,
@@ -41,7 +42,7 @@ const DEFAULT_CONFIG: Config = {
   hw: PRESETS[1],
   modelId: "llama3b",
   quant: "auto",
-  settings: autoSettings(PRESETS[1], modelById("llama3b")),
+  settings: autoTune(PRESETS[1], modelById("llama3b")),
 };
 
 export default function App() {
@@ -96,9 +97,14 @@ export default function App() {
       bootRef.current = true;
       return;
     }
-    const next = autoSettings(hw, model);
+    const next = autoTune(hw, model);
     setConfig((c) => ({ ...c, settings: next }));
-    pushLog(`adaptive engine re-tuned for ${hw.name} — ctx ${next.ctx >= 1024 ? `${next.ctx / 1024}k` : next.ctx}, ${next.threads} threads`, "ok");
+    pushLog(
+      `adaptive engine re-tuned for ${hw.name} — ctx ${next.ctx >= 1024 ? `${next.ctx / 1024}k` : next.ctx}, ${next.threads} threads${
+        next.stream > 0 ? `, weight streaming ${next.stream}% (Goldilocks spot)` : ""
+      }`,
+      "ok"
+    );
   }, [hw, model, pushLog]);
 
   /* ---------------- hardware actions ---------------- */
@@ -138,15 +144,26 @@ export default function App() {
   /* ---------------- model & tuning actions ---------------- */
   const selectModel = (id: string) => {
     const m = modelById(id);
-    setConfig((c) => ({ ...c, modelId: id, settings: autoSettings(c.hw, m) }));
-    pushLog(`model selected → ${m.name} (${m.params.toFixed(1)}B)`, "info");
+    const next = autoTune(hw, m);
+    setConfig((c) => ({ ...c, modelId: id, settings: autoTune(c.hw, m) }));
+    pushLog(
+      `model selected → ${m.name} (${m.params.toFixed(1)}B)${next.stream > 0 ? ` · streaming ${next.stream}% to fit` : ""}`,
+      "info"
+    );
   };
 
   const launch = () => {
     if (runtime.status === "loading" || !proj.fits) return;
     const q = proj.activeQuant.label;
     const phases = [
-      { at: 6, phase: "Mapping weights…", line: `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.modelGB)} sparse-mapped` },
+      {
+        at: 6,
+        phase: "Mapping weights…",
+        line:
+          proj.streamedGB > 0.01
+            ? `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.residentGB)} resident, ${fmtGB(proj.streamedGB)} demand-paged from disk`
+            : `open() ${model.name.toLowerCase().replace(/\s+/g, "-")}-${q}.gguf → ${fmtGB(proj.modelGB)} sparse-mapped`,
+      },
       { at: 30, phase: "Dequantizing blocks…", line: `${q} block kernels warmed on ${settings.threads} threads` },
       { at: 58, phase: "Allocating KV cache…", line: `${settings.ctx} ctx → ${fmtGB(proj.kvGB)}${settings.kvQuant ? " (Q8_0 KV)" : ""}` },
       { at: 82, phase: "Warming samplers…", line: proj.offloadedGB > 0.01 ? `${fmtGB(proj.offloadedGB)} of layers transferred to ${hw.gpuName}` : "CPU-only path confirmed, mmap streaming armed" },
@@ -206,7 +223,12 @@ export default function App() {
 
   const applyPreset = (p: Preset) => {
     const m = modelById(p.modelId);
-    setConfig((c) => ({ ...c, modelId: p.modelId, quant: p.quant, settings: { ...p.settings } }));
+    setConfig((c) => ({
+      ...c,
+      modelId: p.modelId,
+      quant: p.quant,
+      settings: { ...autoSettings(c.hw, m), ...p.settings },
+    }));
     toast(`Preset "${p.name}" applied — ${m.name}`);
     pushLog(`preset loaded → ${p.name}`, "info");
   };
@@ -269,8 +291,8 @@ export default function App() {
               </h1>
               <p className="text-[0.82rem] text-dim max-w-[640px] leading-relaxed mt-1.5">
                 FeatherRun fingerprints your machine, then bends the model to it — fattest quant that fits,
-                KV cache on a diet, threads pinned to real cores. You keep the intelligence; the footprint
-                gets featherweight.
+                KV cache on a diet, threads pinned to real cores, and a Goldilocks dial that streams just
+                the weights each token needs. More optimized means slower — the trick is finding the spot.
               </p>
             </div>
             <div className="flex gap-2">
@@ -293,6 +315,7 @@ export default function App() {
               ramUsed={proj.ramUsed}
               budget={proj.budget}
               fits={proj.fits}
+              streamedGB={proj.streamedGB}
               onField={patchHw}
               onPreset={applyPresetHw}
               onRescan={rescan}

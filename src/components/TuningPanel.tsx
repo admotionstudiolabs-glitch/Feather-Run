@@ -1,7 +1,22 @@
 import { useState } from "react";
-import type { Hardware, ModelSpec, Projection, Settings } from "../lib/engine";
+import type { Hardware, ModelSpec, Projection, Settings, Zone } from "../lib/engine";
 import { QUANTS, fmtGB } from "../lib/engine";
 import { Ic, SliderRow, ToggleRow, useAnimatedNumber } from "./ui";
+
+const ZONE_META: Record<Zone, { label: string; cls: string }> = {
+  fit: { label: "full speed", cls: "text-teal border-teal/40" },
+  sweet: { label: "goldilocks spot", cls: "text-teal border-teal/40" },
+  coast: { label: "coasting", cls: "text-amber2 border-amber/40" },
+  crawl: { label: "crawling", cls: "text-coral border-coral/40" },
+  over: { label: "won't fit", cls: "text-coral border-coral/40" },
+};
+
+const DISK_LABEL: Record<Hardware["storage"], string> = {
+  nvme: "NVMe",
+  ssd: "SSD",
+  emmc: "eMMC",
+  hdd: "HDD",
+};
 
 export interface Preset {
   id: string;
@@ -52,9 +67,11 @@ export default function TuningPanel({
   const tps = useAnimatedNumber(proj.tps);
   const qual = useAnimatedNumber(proj.quality);
 
-  const modelPct = (proj.modelGB / hw.ram) * 100;
+  const residentPct = (proj.residentGB / hw.ram) * 100;
+  const streamPct = (proj.streamedGB / hw.ram) * 100;
   const kvPct = (proj.kvGB / hw.ram) * 100;
   const ohPct = (proj.overheadGB / hw.ram) * 100;
+  const zone = ZONE_META[proj.zone];
 
   return (
     <section className="panel h-full flex flex-col">
@@ -209,6 +226,81 @@ export default function TuningPanel({
               tag="+5% t/s"
             />
           </div>
+
+          {/* ------- the Goldilocks dial ------- */}
+          <div className="rounded-[10px] border border-amber/25 bg-amber/[0.04] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-amber2 flex items-center gap-1.5">
+                <Ic name="gauge" size={13} /> Weight streaming
+              </span>
+              <span className={`chip ${zone.cls} transition-colors`}>{zone.label}</span>
+            </div>
+            <p className="text-[0.64rem] text-dim leading-snug">
+              Load only the layers each token actually needs; the rest pages in from your{" "}
+              <span className="text-fog">{DISK_LABEL[hw.storage]}</span> on demand. Sliding right runs on
+              weaker hardware but costs speed — more optimized is slower. The teal notch is the
+              Goldilocks spot: maximum speed that still fits.
+            </p>
+            <div className="relative pt-1.5 pb-0.5">
+              {proj.sweet !== null && proj.sweet > 0 && (
+                <div
+                  className="absolute top-0 bottom-3 w-[2px] bg-teal z-10 pointer-events-none"
+                  style={{ left: `${proj.sweet}%` }}
+                  title={`Goldilocks spot: ${proj.sweet}%`}
+                >
+                  <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-teal shadow-[0_0_9px_rgba(61,220,191,0.95)]" />
+                </div>
+              )}
+              <input
+                type="range"
+                min={0}
+                max={95}
+                step={5}
+                value={settings.stream}
+                onChange={(e) => onSettings({ stream: Number(e.target.value) })}
+                className="slider w-full"
+              />
+            </div>
+            <div className="flex items-center justify-between font-mono text-[0.56rem] text-faint uppercase tracking-[0.14em]">
+              <span>full residency</span>
+              <span className="normal-case tracking-normal text-[0.62rem] text-fog tabular-nums">
+                {settings.stream === 0
+                  ? "all weights resident"
+                  : `${settings.stream}% streamed · ${fmtGB(proj.streamedGB)} stays on disk`}
+              </span>
+              <span>max stream</span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap min-h-[1.6rem]">
+              {proj.sweet === null ? (
+                <span className="text-[0.64rem] text-coral">
+                  Too big even fully streamed — the hot slice alone needs more than this budget.
+                </span>
+              ) : proj.sweet > 0 && settings.stream !== proj.sweet ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost py-1 px-2.5 text-[0.62rem]"
+                  onClick={() => onSettings({ stream: proj.sweet ?? 0 })}
+                >
+                  <Ic name="feather" size={11} className="text-teal" />
+                  {settings.stream < proj.sweet
+                    ? `stream ${proj.sweet}% to make it fit`
+                    : `snap back to the spot (${proj.sweet}%)`}
+                </button>
+              ) : proj.sweet === 0 && settings.stream > 15 ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost py-1 px-2.5 text-[0.62rem]"
+                  onClick={() => onSettings({ stream: 0 })}
+                >
+                  <Ic name="zap" size={11} className="text-amber" /> it fits natively — go full speed
+                </button>
+              ) : settings.stream === proj.sweet && proj.sweet > 0 ? (
+                <span className="text-[0.64rem] text-teal flex items-center gap-1.5">
+                  <Ic name="feather" size={11} /> balanced — slowest it can be, fastest it should be
+                </span>
+              ) : null}
+            </div>
+          </div>
         </div>
 
         {/* ------- right column: readouts ------- */}
@@ -248,7 +340,18 @@ export default function TuningPanel({
               </span>
             </div>
             <div className="relative h-3.5 rounded-md bg-[#1a2532] border border-line overflow-hidden flex">
-              <div className="h-full bg-gradient-to-r from-[#8a5c00] to-amber transition-all duration-700" style={{ width: `${modelPct}%` }} title="model weights" />
+              <div className="h-full bg-gradient-to-r from-[#8a5c00] to-amber transition-all duration-700" style={{ width: `${residentPct}%` }} title="resident weights (in RAM)" />
+              {streamPct > 0 && (
+                <div
+                  className="h-full transition-all duration-700"
+                  style={{
+                    width: `${streamPct}%`,
+                    backgroundImage:
+                      "repeating-linear-gradient(-45deg, rgba(242,184,57,0.30) 0 4px, rgba(242,184,57,0.05) 4px 8px)",
+                  }}
+                  title={`streamed from disk on demand — ${fmtGB(proj.streamedGB)} never resident`}
+                />
+              )}
               <div className="h-full bg-gradient-to-r from-[#1f4d7e] to-sky transition-all duration-700" style={{ width: `${kvPct}%` }} title="KV cache" />
               <div className="h-full bg-[#3d5065] transition-all duration-700" style={{ width: `${ohPct}%` }} title="runtime overhead" />
               <div
@@ -258,7 +361,12 @@ export default function TuningPanel({
               />
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[0.62rem] font-mono text-dim">
-              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> weights {fmtGB(proj.modelGB - proj.offloadedGB)}</span>
+              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> resident {fmtGB(proj.residentGB)}</span>
+              {proj.streamedGB > 0.01 && (
+                <span className="flex items-center gap-1.5 text-amber2">
+                  <i className="w-2 h-2 rounded-[3px] inline-block" style={{ backgroundImage: "repeating-linear-gradient(-45deg, rgba(242,184,57,0.55) 0 3px, rgba(242,184,57,0.12) 3px 6px)" }} /> paged from disk {fmtGB(proj.streamedGB)}
+                </span>
+              )}
               {proj.offloadedGB > 0.01 && (
                 <span className="flex items-center gap-1.5 text-teal"><i className="w-2 h-2 rounded-[3px] bg-teal inline-block" /> on GPU {fmtGB(proj.offloadedGB)}</span>
               )}
@@ -359,7 +467,7 @@ export default function TuningPanel({
                 type="button"
                 className="btn btn-amber flex-1 justify-center py-3 text-[0.9rem]"
                 onClick={onLaunch}
-                disabled={!proj.fits || status === "loading" || proj.recommended === null}
+                disabled={!proj.fits || status === "loading" || (proj.recommended === null && proj.sweet === null)}
               >
                 <Ic name="play" size={15} strokeWidth={2} />
                 {status === "loading" ? "Loading weights…" : `Ignite ${model.name}`}
