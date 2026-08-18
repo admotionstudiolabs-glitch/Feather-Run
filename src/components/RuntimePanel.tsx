@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Hardware, ModelSpec, Projection } from "../lib/engine";
-import { fmtGB } from "../lib/engine";
+import { clamp, fmtGB } from "../lib/engine";
 import { Ic, Led, Spark, useAnimatedNumber } from "./ui";
 
 export interface LogEntry {
@@ -76,6 +76,7 @@ export default function RuntimePanel({ status, progress, phase, loadLog, proj, m
   const [samples, setSamples] = useState<number[]>([]);
   const [memSamples, setMemSamples] = useState<number[]>([]);
   const [thermal, setThermal] = useState(41);
+  const [diskMBs, setDiskMBs] = useState(0);
 
   const streamRef = useRef<{ iv?: number; to?: number }>({});
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +92,7 @@ export default function RuntimePanel({ status, progress, phase, loadLog, proj, m
       setSamples([]);
       setMemSamples([]);
       setThermal(41);
+      setDiskMBs(0);
       return;
     }
     const iv = window.setInterval(() => {
@@ -98,6 +100,9 @@ export default function RuntimePanel({ status, progress, phase, loadLog, proj, m
       setSamples((s) => [...s.slice(-44), p.tps * (0.88 + Math.random() * 0.22)]);
       setMemSamples((s) => [...s.slice(-44), p.ramUsed * (0.975 + Math.random() * 0.05)]);
       setThermal((t) => Math.min(67, t + (Math.random() * 1.6 - 0.5)));
+      // warm page cache absorbs most re-reads → steady-state disk traffic is a fraction of the raw rate
+      const steady = p.diskReadsGBph > 0 ? (p.diskReadsGBph / 3.6) * 0.22 : 0;
+      setDiskMBs(clamp(steady * (0.55 + Math.random() * 0.9), 0, 999));
     }, 620);
     return () => window.clearInterval(iv);
   }, [status]);
@@ -209,7 +214,7 @@ export default function RuntimePanel({ status, progress, phase, loadLog, proj, m
 
       <div className="flex-1 grid grid-rows-[auto_1fr_auto] min-h-0">
         {/* ---------- metrics strip ---------- */}
-        <div className="relative grid grid-cols-2 md:grid-cols-4 gap-px bg-line/60 border-b border-line">
+        <div className="relative grid grid-cols-2 md:grid-cols-5 gap-px bg-line/60 border-b border-line">
           <div className="scanline" />
           <div className="bg-panel px-3.5 py-2.5">
             <div className="font-mono text-[0.58rem] tracking-wider uppercase text-faint">throughput</div>
@@ -230,6 +235,16 @@ export default function RuntimePanel({ status, progress, phase, loadLog, proj, m
             <div className={`font-display font-bold text-[1.25rem] tabular-nums ${thermal > 60 ? "text-coral" : status === "running" ? "text-sky" : "text-dim"}`}>
               {thermal.toFixed(0)}
               <span className="text-[0.62rem] text-faint font-mono ml-1">°C</span>
+            </div>
+          </div>
+          <div
+            className="bg-panel px-3.5 py-2.5"
+            title="Reads only — the warm page cache absorbs re-reads, so NAND writes stay near zero"
+          >
+            <div className="font-mono text-[0.58rem] tracking-wider uppercase text-faint">disk read</div>
+            <div className={`font-display font-bold text-[1.25rem] tabular-nums ${diskMBs > 60 ? "text-amber2" : status === "running" ? "text-fog" : "text-dim"}`}>
+              {diskMBs >= 10 ? diskMBs.toFixed(0) : diskMBs.toFixed(1)}
+              <span className="text-[0.62rem] text-faint font-mono ml-1">MB/s</span>
             </div>
           </div>
           <div className="bg-panel px-3.5 py-2.5 flex items-center justify-between gap-2">

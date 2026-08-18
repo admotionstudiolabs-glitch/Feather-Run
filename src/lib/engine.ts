@@ -46,9 +46,12 @@ export interface Settings {
   prune: boolean;
   spec: boolean;
   affinity: boolean;
+  prefetch: boolean; // sequential read-ahead bursts instead of random 4K thrash
+  hotset: boolean; // learn frequent layers, pin them resident after first pass
 }
 
 export type Zone = "fit" | "sweet" | "coast" | "crawl" | "over";
+export type Wear = "none" | "light" | "moderate" | "heavy";
 
 export interface Projection {
   activeQuant: Quant;
@@ -68,6 +71,11 @@ export interface Projection {
   ttft: number; // ms
   ctx: number;
   quality: number;
+  diskReadsGBph: number; // GB/h pulled from disk while generating
+  diskWritesGBph: number; // estimated NAND writes (the number that actually wears the drive)
+  diskBound: boolean;
+  wear: Wear;
+  wearNote: string;
   warnings: string[];
   decisions: string[];
 }
@@ -281,11 +289,14 @@ function bandwidth(hw: Hardware, params: number): number {
 /* Weight streaming: how well each disk class tolerates paging model layers.
    keep    = fraction of full-resident speed retained when 100% streamed
    prefetch = extra first-token latency (ms) when 100% streamed            */
-const DISK: Record<StorageKind, { name: string; keep: number; prefetch: number }> = {
-  nvme: { name: "NVMe", keep: 0.5, prefetch: 450 },
-  ssd: { name: "SSD", keep: 0.24, prefetch: 1500 },
-  emmc: { name: "eMMC", keep: 0.13, prefetch: 2400 },
-  hdd: { name: "HDD", keep: 0.07, prefetch: 5200 },
+const DISK: Record<
+  StorageKind,
+  { name: string; keep: number; prefetch: number; seq: number } // seq = sustained read GB/s
+> = {
+  nvme: { name: "NVMe", keep: 0.5, prefetch: 450, seq: 3.5 },
+  ssd: { name: "SSD", keep: 0.24, prefetch: 1500, seq: 0.52 },
+  emmc: { name: "eMMC", keep: 0.13, prefetch: 2400, seq: 0.25 },
+  hdd: { name: "HDD", keep: 0.07, prefetch: 5200, seq: 0.13 },
 };
 
 export function autoSettings(hw: Hardware, model: ModelSpec): Settings {
@@ -301,6 +312,8 @@ export function autoSettings(hw: Hardware, model: ModelSpec): Settings {
     prune: hw.ram <= 8,
     spec: model.params <= 4 && hw.threads >= 4,
     affinity: hw.threads >= 8,
+    prefetch: true, // sequential bursts — friendlier to NAND than 4K thrash
+    hotset: false, // switched on by autoTune when streaming engages
   };
 }
 
@@ -368,6 +381,16 @@ export function project(
     zone = d <= 12 ? "sweet" : d <= 30 ? "coast" : "crawl";
   } else zone = s.stream <= 15 ? "fit" : s.stream <= 45 ? "coast" : "crawl";
 
+  // ---- NAND wear model (read-heavy, write-averse) ----
+  // The OS page cache absorbs re-reads; hotset pins frequent layers; prefetch keeps reads sequential.
+  const pageCacheGB = hw.ram * 0.18 * (s.hotset ? 1.3 : 1);
+  const cacheMiss =
+    streamFrac === 0 ? 0 : clamp(1 - pageCacheGB / Math.max(streamedGB, 0.01), 0.06, 1);
+  const perTokReadGB = streamedGB * cacheMiss * (s.hotset ? 0.55 : 1); // bytes re-read per token
+  const waFactor = s.prefetch ? 1 : 1.55; // random 4K thrash vs sequential read-ahead
+  const diskTps =
+    streamedGB > 0.01 ? disk.seq / waFactor / Math.max(perTokReadGB, 1e-4) : Infinity;
+
   // ---- throughput ----
   const flopsPerTok = 2 * model.params; // GFLOP per token
   const threadRatio = clamp(s.threads / hw.threads, 0.2, 1.15);
@@ -395,6 +418,9 @@ export function project(
   const streamMult = 1 - streamFrac * (1 - disk.keep);
   tps *= streamMult;
   if (!fits) tps *= 0.35; // paging death-spiral
+  // the disk itself is a hard ceiling once pages actually miss the cache
+  const diskBound = streamedGB > 0.01 && diskTps < tps;
+  if (streamedGB > 0.01) tps = Math.min(tps, diskTps);
   tps = clamp(tps, 0.4, 240);
 
   // ---- latency ----
@@ -405,6 +431,25 @@ export function project(
       (effOffload > 0 ? -40 : 0) +
       streamFrac * disk.prefetch
   );
+
+  // ---- NAND wear: reads don't burn TBW, writes do — so the engine avoids writes ----
+  const diskReadsGBph = streamFrac === 0 ? 0 : perTokReadGB * tps * 3600; // while generating
+  // inside budget: clean cached reads, only journal noise. over budget: cache evictions → swap writes
+  const diskWritesGBph =
+    streamFrac === 0 ? 0 : fits ? Math.min(0.12, diskReadsGBph * 0.0002) : diskReadsGBph * 0.3;
+  let wear: Wear;
+  if (streamFrac === 0) wear = "none";
+  else if (diskWritesGBph < 0.4) wear = "light";
+  else if (diskWritesGBph < 2.5) wear = "moderate";
+  else wear = "heavy";
+  const wearNote =
+    wear === "none"
+      ? "Streaming is off — the NAND is idle."
+      : wear === "light"
+        ? "Warm page cache absorbs re-reads; NAND writes stay near zero."
+        : wear === "moderate"
+          ? "Hot-layer residency would halve the re-reads and pull this down to light."
+          : "Memory pressure is churning the page cache — pull the dial back toward the Goldilocks spot.";
 
   // ---- quality ----
   const quality = clamp(
@@ -435,6 +480,18 @@ export function project(
     warnings.push(
       `Dial is past the Goldilocks spot (${sweet}%) — you're paying disk speed for RAM you don't need to free.`
     );
+  if (diskBound)
+    warnings.push(
+      `Decode is disk-bound — the ${disk.name} is the ceiling now. ${
+        s.hotset && s.prefetch
+          ? "Read-ahead + hot layers are softening it."
+          : "Enable hot-layer residency and read-ahead bursts."
+      }`
+    );
+  if (wear === "heavy")
+    warnings.push(
+      "Estimated NAND writes are high — the page cache is churning. Staying inside the RAM budget keeps writes near zero."
+    );
 
   const decisions: string[] = [];
   decisions.push(
@@ -449,6 +506,12 @@ export function project(
     );
   else if (sweet !== null && sweet > 0)
     decisions.push(`Fits only with streaming ≥ ${sweet}% — the dial can rescue this config`);
+  if (s.hotset && streamFrac > 0)
+    decisions.push("Hot-layer residency — frequent layers get pinned after the first pass, re-reads −45%");
+  if (s.prefetch && streamFrac > 0)
+    decisions.push(`Read-ahead bursts — sequential ${disk.name} sweeps instead of random 4K thrash`);
+  if (streamFrac > 0 && fits)
+    decisions.push("Inside budget → the page cache never evicts → NAND writes stay near zero");
   if (s.kvQuant) decisions.push(`KV cache stored as Q8_0 → saves ${fmtGB(kvGB)}` );
   if (s.flash) decisions.push("Flash-attention kernels cut context prefill by ~38%");
   if (s.spec && model.params <= 4) decisions.push("Speculative draft decoding → +18% tokens/s");
@@ -477,6 +540,11 @@ export function project(
     ttft,
     ctx: s.ctx,
     quality,
+    diskReadsGBph,
+    diskWritesGBph,
+    diskBound,
+    wear,
+    wearNote,
     warnings,
     decisions,
   };
@@ -486,7 +554,10 @@ export function project(
 export function autoTune(hw: Hardware, model: ModelSpec): Settings {
   const s = autoSettings(hw, model);
   const p = project(hw, model, "auto", s);
-  if (!p.fits && p.sweet !== null) s.stream = p.sweet;
+  if (!p.fits && p.sweet !== null) {
+    s.stream = p.sweet;
+    s.hotset = true; // streaming engaged → pin frequent layers to spare the disk
+  }
   return s;
 }
 

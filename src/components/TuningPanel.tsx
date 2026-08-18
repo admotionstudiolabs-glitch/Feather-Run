@@ -72,6 +72,13 @@ export default function TuningPanel({
   const kvPct = (proj.kvGB / hw.ram) * 100;
   const ohPct = (proj.overheadGB / hw.ram) * 100;
   const zone = ZONE_META[proj.zone];
+  const wearMeta: Record<string, { label: string; cls: string }> = {
+    none: { label: "nand idle", cls: "text-teal border-teal/40" },
+    light: { label: "nand-safe", cls: "text-teal border-teal/40" },
+    moderate: { label: "moderate wear", cls: "text-amber2 border-amber/40" },
+    heavy: { label: "heavy wear", cls: "text-coral border-coral/40" },
+  };
+  const wm = wearMeta[proj.wear];
 
   return (
     <section className="panel h-full flex flex-col">
@@ -191,6 +198,20 @@ export default function TuningPanel({
               tag="saves RAM"
             />
             <ToggleRow
+              label="Read-ahead bursts"
+              desc="Prefetch layers in sequential sweeps — no random 4K thrash"
+              on={settings.prefetch}
+              onChange={(v) => onSettings({ prefetch: v })}
+              tag="SSD-friendly"
+            />
+            <ToggleRow
+              label="Hot-layer residency"
+              desc="Pin frequent layers in RAM after their first pass"
+              on={settings.hotset}
+              onChange={(v) => onSettings({ hotset: v })}
+              tag="−45% re-reads"
+            />
+            <ToggleRow
               label="Flash attention"
               desc="Fused kernels, faster prefill, less KV traffic"
               on={settings.flash}
@@ -239,7 +260,8 @@ export default function TuningPanel({
               Load only the layers each token actually needs; the rest pages in from your{" "}
               <span className="text-fog">{DISK_LABEL[hw.storage]}</span> on demand. Sliding right runs on
               weaker hardware but costs speed — more optimized is slower. The teal notch is the
-              Goldilocks spot: maximum speed that still fits.
+              Goldilocks spot: maximum speed that still fits. Reads stay sequential and NAND writes
+              stay near zero — the SSD doesn't pay for it.
             </p>
             <div className="relative pt-1.5 pb-0.5">
               {proj.sweet !== null && proj.sweet > 0 && (
@@ -301,6 +323,35 @@ export default function TuningPanel({
               ) : null}
             </div>
           </div>
+
+          {/* NAND wear readout */}
+          {settings.stream > 0 && (
+            <div className="rounded-[10px] border border-line bg-deep/40 p-3 fadeup">
+              <div className="flex items-center gap-2 mb-1.5">
+                <Ic name="disk" size={13} className="text-sky" />
+                <span className="font-display text-[0.62rem] font-semibold tracking-[0.18em] uppercase text-faint">
+                  Disk wear
+                </span>
+                <span className={`ml-auto chip py-0.5 px-1.5 text-[0.56rem] ${wm.cls}`}>{wm.label}</span>
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[0.62rem] text-dim tabular-nums">
+                <span>
+                  reads{" "}
+                  {proj.diskReadsGBph >= 1000
+                    ? `${(proj.diskReadsGBph / 1024).toFixed(1)} TB/h`
+                    : `${proj.diskReadsGBph >= 10 ? proj.diskReadsGBph.toFixed(0) : proj.diskReadsGBph.toFixed(1)} GB/h`}
+                </span>
+                <span className="text-sky">
+                  writes {proj.diskWritesGBph < 0.1 ? "<0.1" : proj.diskWritesGBph.toFixed(1)} GB/h
+                </span>
+                <span className="text-faint">≈ {((proj.diskWritesGBph * 730) / 1024).toFixed(2)} TB/yr @ 2 h·day</span>
+              </div>
+              <p className="text-[0.62rem] text-faint mt-1.5 leading-snug">
+                {proj.wearNote} NAND endurance is burned by <span className="text-dim">writes</span>, not reads —
+                the engine keeps the page cache warm and reads sequential so streaming stays read-only.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* ------- right column: readouts ------- */}
