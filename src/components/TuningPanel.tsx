@@ -1,0 +1,377 @@
+import { useState } from "react";
+import type { Hardware, ModelSpec, Projection, Settings } from "../lib/engine";
+import { QUANTS, fmtGB } from "../lib/engine";
+import { Ic, SliderRow, ToggleRow, useAnimatedNumber } from "./ui";
+
+export interface Preset {
+  id: string;
+  name: string;
+  modelId: string;
+  quant: string;
+  settings: Settings;
+}
+
+interface Props {
+  hw: Hardware;
+  model: ModelSpec;
+  quantSel: string;
+  onQuant: (q: string) => void;
+  settings: Settings;
+  onSettings: (patch: Partial<Settings>) => void;
+  proj: Projection;
+  status: "stopped" | "loading" | "running";
+  onLaunch: () => void;
+  onUnload: () => void;
+  presets: Preset[];
+  onSavePreset: (name: string) => void;
+  onApplyPreset: (p: Preset) => void;
+  onDeletePreset: (id: string) => void;
+  onShrink: () => void;
+}
+
+const ctxLabel = (v: number) => (v >= 1024 ? `${v / 1024}k` : `${v}`);
+
+export default function TuningPanel({
+  hw,
+  model,
+  quantSel,
+  onQuant,
+  settings,
+  onSettings,
+  proj,
+  status,
+  onLaunch,
+  onUnload,
+  presets,
+  onSavePreset,
+  onApplyPreset,
+  onDeletePreset,
+  onShrink,
+}: Props) {
+  const [presetName, setPresetName] = useState("");
+  const tps = useAnimatedNumber(proj.tps);
+  const qual = useAnimatedNumber(proj.quality);
+
+  const modelPct = (proj.modelGB / hw.ram) * 100;
+  const kvPct = (proj.kvGB / hw.ram) * 100;
+  const ohPct = (proj.overheadGB / hw.ram) * 100;
+
+  return (
+    <section className="panel h-full flex flex-col">
+      <div className="panel-head">
+        <span className="sec-index">03</span>
+        <h2 className="sec-title">Tuning Console</h2>
+        <span className="ml-auto chip text-teal border-teal/40">adaptive engine</span>
+      </div>
+
+      <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-5 flex-1 overflow-y-auto">
+        {/* ------- left column: controls ------- */}
+        <div className="space-y-5">
+          {/* quant selector */}
+          <div>
+            <div className="flex items-baseline justify-between mb-2">
+              <span className="font-display text-[0.72rem] font-semibold tracking-wider uppercase text-dim">
+                Quantization
+              </span>
+              <span className="font-mono text-[0.64rem] text-faint">weights @ {proj.activeQuant.label}</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => onQuant("auto")}
+                className={`chip py-1.5 px-2.5 text-[0.66rem] transition-all cursor-pointer ${
+                  quantSel === "auto"
+                    ? "border-amber text-amber bg-amber/10 shadow-[0_0_12px_rgba(255,178,36,0.25)]"
+                    : "hover:border-line2 hover:text-fog"
+                }`}
+              >
+                AUTO
+              </button>
+              {QUANTS.map((q) => {
+                const size = model.params * q.bpp;
+                const active = quantSel === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => onQuant(q.id)}
+                    title={`≈${fmtGB(size)} on disk`}
+                    className={`chip py-1.5 px-2.5 text-[0.66rem] transition-all cursor-pointer ${
+                      active
+                        ? "border-amber text-amber bg-amber/10 shadow-[0_0_12px_rgba(255,178,36,0.25)]"
+                        : "hover:border-line2 hover:text-fog"
+                    }`}
+                  >
+                    {q.label}
+                    <span className="opacity-60 ml-1">{fmtGB(size)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {proj.recommended && quantSel !== "auto" && (
+              <p className="text-[0.64rem] text-faint mt-1.5">
+                Engine suggests <span className="text-amber2">{proj.activeQuant.id === proj.recommended ? proj.activeQuant.label : QUANTS.find((q) => q.id === proj.recommended)?.label}</span> for this memory budget.
+              </p>
+            )}
+          </div>
+
+          {/* sliders */}
+          <div className="space-y-3.5 rounded-[10px] border border-line bg-deep/40 p-3.5">
+            <SliderRow
+              label="Context window"
+              display={ctxLabel(settings.ctx)}
+              value={settings.ctx}
+              min={256}
+              max={16384}
+              step={256}
+              onChange={(v) => onSettings({ ctx: v })}
+              hint="Longer memory costs KV cache. 2k–4k is the thrift zone."
+            />
+            <SliderRow
+              label="Worker threads"
+              display={`${settings.threads}`}
+              value={settings.threads}
+              min={1}
+              max={32}
+              onChange={(v) => onSettings({ threads: v })}
+              hint={`Machine has ${hw.threads} logical threads.`}
+            />
+            <SliderRow
+              label="Batch size"
+              display={`${settings.batch}`}
+              value={settings.batch}
+              min={4}
+              max={128}
+              step={4}
+              onChange={(v) => onSettings({ batch: v })}
+            />
+            {hw.vram > 0 ? (
+              <SliderRow
+                label="GPU offload"
+                display={`${settings.offload}%`}
+                value={settings.offload}
+                min={0}
+                max={100}
+                step={5}
+                onChange={(v) => onSettings({ offload: v })}
+                hint={`${hw.gpuName} · ${hw.vram} GB VRAM — engine caps this to what actually fits.`}
+              />
+            ) : (
+              <div className="flex items-center gap-2 text-[0.64rem] text-faint">
+                <Ic name="gpu" size={13} className="text-faint" />
+                No discrete GPU detected — pure CPU path, mmap keeps it honest.
+              </div>
+            )}
+          </div>
+
+          {/* toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <ToggleRow
+              label="mmap weights"
+              desc="Stream weights from disk; RAM holds only hot pages"
+              on={settings.mmap}
+              onChange={(v) => onSettings({ mmap: v })}
+              tag="saves RAM"
+            />
+            <ToggleRow
+              label="Flash attention"
+              desc="Fused kernels, faster prefill, less KV traffic"
+              on={settings.flash}
+              onChange={(v) => onSettings({ flash: v })}
+              tag="+8% t/s"
+            />
+            <ToggleRow
+              label="Quantized KV"
+              desc="Store KV cache in Q8_0 instead of F16"
+              on={settings.kvQuant}
+              onChange={(v) => onSettings({ kvQuant: v })}
+              tag="½ KV"
+            />
+            <ToggleRow
+              label="Context pruning"
+              desc="Sliding window drops distant tokens under pressure"
+              on={settings.prune}
+              onChange={(v) => onSettings({ prune: v })}
+              tag="-25% KV"
+            />
+            <ToggleRow
+              label="Speculative decode"
+              desc="Tiny draft model verifies tokens ahead of time"
+              on={settings.spec}
+              onChange={(v) => onSettings({ spec: v })}
+              tag={model.params <= 4 ? "+18% t/s" : "small models only"}
+            />
+            <ToggleRow
+              label="Core affinity"
+              desc="Pin workers to physical cores, avoid SMT thrash"
+              on={settings.affinity}
+              onChange={(v) => onSettings({ affinity: v })}
+              tag="+5% t/s"
+            />
+          </div>
+        </div>
+
+        {/* ------- right column: readouts ------- */}
+        <div className="space-y-4">
+          {/* headline numbers */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="rounded-[12px] border border-line bg-deep/60 p-3 text-center">
+              <div className="font-display font-bold text-[1.7rem] leading-none text-amber2 num-glow-amber tabular-nums">
+                {tps.toFixed(1)}
+              </div>
+              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">tok / s</div>
+            </div>
+            <div className="rounded-[12px] border border-line bg-deep/60 p-3 text-center">
+              <div className="font-display font-bold text-[1.7rem] leading-none text-teal num-glow-teal tabular-nums">
+                {qual.toFixed(1)}
+                <span className="text-[0.9rem]">%</span>
+              </div>
+              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">quality kept</div>
+            </div>
+            <div className="rounded-[12px] border border-line bg-deep/60 p-3 text-center">
+              <div className="font-display font-bold text-[1.7rem] leading-none text-sky tabular-nums">
+                {(proj.ttft / 1000).toFixed(2)}
+                <span className="text-[0.9rem]">s</span>
+              </div>
+              <div className="font-mono text-[0.6rem] text-faint mt-1.5 tracking-wider uppercase">first token</div>
+            </div>
+          </div>
+
+          {/* memory composition */}
+          <div className="rounded-[10px] border border-line bg-raise/50 p-3">
+            <div className="flex items-baseline justify-between mb-2">
+              <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint">
+                Memory map
+              </span>
+              <span className={`font-mono text-[0.7rem] ${proj.fits ? "text-teal" : "text-coral"}`}>
+                {proj.fits ? "within budget" : `${fmtGB(proj.ramUsed - proj.budget)} over budget`}
+              </span>
+            </div>
+            <div className="relative h-3.5 rounded-md bg-[#1a2532] border border-line overflow-hidden flex">
+              <div className="h-full bg-gradient-to-r from-[#8a5c00] to-amber transition-all duration-700" style={{ width: `${modelPct}%` }} title="model weights" />
+              <div className="h-full bg-gradient-to-r from-[#1f4d7e] to-sky transition-all duration-700" style={{ width: `${kvPct}%` }} title="KV cache" />
+              <div className="h-full bg-[#3d5065] transition-all duration-700" style={{ width: `${ohPct}%` }} title="runtime overhead" />
+              <div
+                className="absolute top-[-3px] bottom-[-3px] w-[2px] bg-fog/80"
+                style={{ left: `${Math.min((proj.budget / hw.ram) * 100, 100)}%` }}
+                title="budget line"
+              />
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[0.62rem] font-mono text-dim">
+              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-amber inline-block" /> weights {fmtGB(proj.modelGB - proj.offloadedGB)}</span>
+              {proj.offloadedGB > 0.01 && (
+                <span className="flex items-center gap-1.5 text-teal"><i className="w-2 h-2 rounded-[3px] bg-teal inline-block" /> on GPU {fmtGB(proj.offloadedGB)}</span>
+              )}
+              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-sky inline-block" /> KV {fmtGB(proj.kvGB)}</span>
+              <span className="flex items-center gap-1.5"><i className="w-2 h-2 rounded-[3px] bg-[#3d5065] inline-block" /> runtime {fmtGB(proj.overheadGB)}</span>
+            </div>
+          </div>
+
+          {/* warnings */}
+          {proj.warnings.length > 0 && (
+            <div className="space-y-1.5">
+              {proj.warnings.map((w, i) => (
+                <div key={i} className="fadeup flex items-start gap-2 rounded-[8px] border border-coral/35 bg-coral/[0.07] px-3 py-2 text-[0.68rem] text-[#ffb3b3] leading-snug">
+                  <Ic name="warn" size={13} className="text-coral mt-0.5 flex-none" />
+                  <span>{w}</span>
+                </div>
+              ))}
+              {!proj.fits && proj.recommended && (
+                <button type="button" className="btn btn-ghost py-1.5 text-[0.68rem] w-full justify-center" onClick={onShrink}>
+                  <Ic name="zap" size={13} className="text-amber" /> Shrink to fit — drop to {QUANTS.find((q) => q.id === proj.recommended)?.label}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* engine decisions */}
+          <div className="rounded-[10px] border border-teal/25 bg-teal/[0.04] p-3">
+            <div className="flex items-center gap-2 mb-2">
+              <Ic name="layers" size={14} className="text-teal" />
+              <span className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-teal">
+                What the engine decided
+              </span>
+            </div>
+            <ul className="space-y-1.5">
+              {proj.decisions.map((d, i) => (
+                <li key={i} className="flex items-start gap-2 text-[0.68rem] text-dim leading-snug fadeup">
+                  <span className="text-teal/80 font-mono mt-[1px]">›</span> {d}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* presets */}
+          <div className="rounded-[10px] border border-line bg-deep/40 p-3">
+            <div className="font-display text-[0.64rem] font-semibold tracking-[0.18em] uppercase text-faint mb-2">
+              Saved tunings
+            </div>
+            <div className="flex gap-2 mb-2">
+              <input
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && presetName.trim()) {
+                    onSavePreset(presetName.trim());
+                    setPresetName("");
+                  }
+                }}
+                placeholder="e.g. quiet-night-mode"
+                className="flex-1 min-w-0 bg-raise border border-line2 rounded-[8px] px-2.5 py-1.5 text-[0.72rem] font-mono text-fog placeholder:text-faint outline-none focus:border-amber transition-colors"
+              />
+              <button
+                type="button"
+                className="btn btn-ghost py-1.5 px-3 text-[0.66rem]"
+                disabled={!presetName.trim()}
+                onClick={() => {
+                  onSavePreset(presetName.trim());
+                  setPresetName("");
+                }}
+              >
+                <Ic name="save" size={12} /> Save
+              </button>
+            </div>
+            {presets.length === 0 ? (
+              <p className="text-[0.64rem] text-faint">Nothing saved yet — dial in a setup and keep it for later.</p>
+            ) : (
+              <ul className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                {presets.map((p) => (
+                  <li key={p.id} className="flex items-center gap-2 rounded-[8px] border border-line bg-raise/50 px-2.5 py-1.5 group hover:border-line2 transition-colors">
+                    <button type="button" onClick={() => onApplyPreset(p)} className="flex-1 min-w-0 text-left cursor-pointer">
+                      <span className="font-mono text-[0.7rem] text-fog group-hover:text-amber2 transition-colors">{p.name}</span>
+                      <span className="block font-mono text-[0.58rem] text-faint truncate">
+                        {p.settings.ctx >= 1024 ? `${p.settings.ctx / 1024}k` : p.settings.ctx} ctx · {p.settings.threads}T · {p.quant === "auto" ? "auto" : p.quant}
+                      </span>
+                    </button>
+                    <button type="button" onClick={() => onDeletePreset(p.id)} className="text-faint hover:text-coral transition-colors p-1 cursor-pointer" title="Delete preset">
+                      <Ic name="trash" size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* launch */}
+          <div className="flex gap-2 pt-1">
+            {status !== "running" ? (
+              <button
+                type="button"
+                className="btn btn-amber flex-1 justify-center py-3 text-[0.9rem]"
+                onClick={onLaunch}
+                disabled={!proj.fits || status === "loading" || proj.recommended === null}
+              >
+                <Ic name="play" size={15} strokeWidth={2} />
+                {status === "loading" ? "Loading weights…" : `Ignite ${model.name}`}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-coral flex-1 justify-center py-3 text-[0.9rem]" onClick={onUnload}>
+                <Ic name="stop" size={14} strokeWidth={2} /> Unload model
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
